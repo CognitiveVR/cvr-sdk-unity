@@ -295,10 +295,22 @@ namespace Cognitive3D.UnityGLTF
 		public static bool ExportNames = true; //MUST BE TRUE
 		public static bool RequireExtensions = false; //PROBABLY FALSE
 
-		readonly string[] mainTextureNameStarts = new string[] { "_diffuse", "_albedo", "_main", "_maincolor", "_color", "_base", "diffuse", "albedo", "main", "maincolor", "base", "color" };
-		readonly string[] mainTextureNameEnds = new string[] { "map", "tex", "texture", "" };
+		static readonly string[] mainTextureNameStarts = new string[] { "_diffuse", "_albedo", "_main", "_maincolor", "_color", "_base", "diffuse", "albedo", "main", "maincolor", "base", "color" };
+		static readonly string[] mainTextureNameEnds = new string[] { "map", "tex", "texture", "" };
 
 		public Cognitive3D.DynamicObject Dynamic;
+
+		//baked lighting. only used when exporting a scene with ExportSceneBakedLighting enabled
+		private LightmapBaker _lightmapBaker;
+		private readonly Dictionary<int, MaterialId> _bakedLightingMaterials = new Dictionary<int, MaterialId>();
+		private readonly Dictionary<Mesh, BakedLightingMeshAccessors> _bakedLightingMeshAccessors = new Dictionary<Mesh, BakedLightingMeshAccessors>();
+
+		private class BakedLightingMeshAccessors
+		{
+			public AccessorId Position;
+			public AccessorId Normal;
+			public AccessorId[] SubmeshIndices;
+		}
 
 		/// <summary>
 		/// Create a GLTFExporter that exports out a transform. if dynamic is NOT set, skip any dynamic objects in nodes. if dynamic IS set, skip any dynamics that are not equal to this object
@@ -306,25 +318,7 @@ namespace Cognitive3D.UnityGLTF
 		/// <param name="rootTransforms">Root transform of object to export</param>
 		public GLTFSceneExporter(Transform[] rootTransforms, Cognitive3D.DynamicObject dynamic = null)
 		{
-			if (MaterialExportPropertyCollection == null)
-			{
-				var subclassTypes = System.Reflection.Assembly.GetAssembly(typeof(ShaderPropertyCollection)).GetTypes();
-				MaterialExportPropertyCollection = new Dictionary<string, ShaderPropertyCollection>();
-
-				foreach (var t in subclassTypes)
-				{
-					if (t.IsSubclassOf(typeof(ShaderPropertyCollection)))
-					{
-						var shaderProperties = System.Activator.CreateInstance(t);
-						var collection = shaderProperties as ShaderPropertyCollection;
-						foreach (var shaderName in collection.ShaderNames)
-						{
-							MaterialExportPropertyCollection.Add(shaderName, collection);
-							//Debug.Log(shaderName + "   " + collection.GetType().ToString());
-						}
-					}
-				}
-			}
+			InitializeMaterialExportPropertyCollection();
 
 			Dynamic = dynamic;
 			//_retrieveTexturePathDelegate = retrieveTexturePathDelegate;
@@ -363,6 +357,87 @@ namespace Cognitive3D.UnityGLTF
 				Root = _root
 			};
 			_root.Buffers.Add(_buffer);
+		}
+
+		static void InitializeMaterialExportPropertyCollection()
+		{
+			if (MaterialExportPropertyCollection == null)
+			{
+				var subclassTypes = System.Reflection.Assembly.GetAssembly(typeof(ShaderPropertyCollection)).GetTypes();
+				MaterialExportPropertyCollection = new Dictionary<string, ShaderPropertyCollection>();
+
+				foreach (var t in subclassTypes)
+				{
+					if (t.IsSubclassOf(typeof(ShaderPropertyCollection)))
+					{
+						var shaderProperties = System.Activator.CreateInstance(t);
+						var collection = shaderProperties as ShaderPropertyCollection;
+						foreach (var shaderName in collection.ShaderNames)
+						{
+							MaterialExportPropertyCollection.Add(shaderName, collection);
+							//Debug.Log(shaderName + "   " + collection.GetType().ToString());
+						}
+					}
+				}
+			}
+		}
+
+		/// <summary>
+		/// finds the albedo texture, its property name and the albedo colour the exporter uses for this material.
+		/// the colour is returned as stored on the material (gamma space)
+		/// </summary>
+		internal static void GetAlbedo(Material material, out Texture texture, out string textureProperty, out Color color)
+		{
+			InitializeMaterialExportPropertyCollection();
+
+			texture = null;
+			textureProperty = null;
+			color = Color.white;
+			if (material == null) { return; }
+
+			ShaderPropertyCollection shaderProperties;
+			if (MaterialExportPropertyCollection.TryGetValue(material.shader.name, out shaderProperties))
+			{
+				if (!string.IsNullOrEmpty(shaderProperties.AlbedoMapName) && material.HasProperty(shaderProperties.AlbedoMapName))
+				{
+					texture = material.GetTexture(shaderProperties.AlbedoMapName);
+					textureProperty = shaderProperties.AlbedoMapName;
+				}
+				if (!string.IsNullOrEmpty(shaderProperties.AlbedoColorName) && material.HasProperty(shaderProperties.AlbedoColorName))
+				{
+					color = material.GetColor(shaderProperties.AlbedoColorName);
+				}
+				return;
+			}
+
+			//same main texture search as the fallback in ExportMaterial
+			foreach (var propertyName in material.GetTexturePropertyNames())
+			{
+				string lowerName = propertyName.ToLower();
+				foreach (var s in mainTextureNameStarts)
+				{
+					foreach (var e in mainTextureNameEnds)
+					{
+						if (lowerName == s + e && material.GetTexture(propertyName) != null)
+						{
+							texture = material.GetTexture(propertyName);
+							textureProperty = propertyName;
+							break;
+						}
+					}
+					if (texture != null) { break; }
+				}
+				if (texture != null) { break; }
+			}
+
+			if (material.HasProperty("_BaseColor"))
+			{
+				color = material.GetColor("_BaseColor");
+			}
+			else if (material.HasProperty("_Color"))
+			{
+				color = material.GetColor("_Color");
+			}
 		}
 
 		List<Cognitive3D.BakeableMesh> OverrideBakeables = new List<Cognitive3D.BakeableMesh>();
@@ -440,6 +515,7 @@ namespace Cognitive3D.UnityGLTF
 			}
 
 			ExportImages(path, new List<string>());
+			DisposeLightmapBaker();
 		}
 
 		/// <summary>
@@ -520,6 +596,7 @@ namespace Cognitive3D.UnityGLTF
 				gltfFile.Dispose();
 				binFile.Dispose();
 				_bufferWriter.Dispose();
+				DisposeLightmapBaker();
 				foreach (var v in LODDisabledRenderers)
 				{
 					if (v != null)
@@ -623,6 +700,7 @@ namespace Cognitive3D.UnityGLTF
 			}
 
 			scene.Nodes = new List<NodeId>(rootObjTransforms.Length); //skip dynamic objects here //TODO
+			BakeLighting(rootObjTransforms);
 			Cognitive3D.DynamicObject dyn;
 
 			foreach (var transform in rootObjTransforms)
@@ -761,6 +839,8 @@ namespace Cognitive3D.UnityGLTF
 				{
 					var filter = prim.GetComponent<MeshFilter>();
 					var renderer = prim.GetComponent<MeshRenderer>();
+					//meshes with baked lighting have per-renderer uvs, so they can't be shared with other nodes
+					if (IsBakedLighting(renderer)) { continue; }
 					_primOwner[new PrimKey { Mesh = filter.sharedMesh, Materials = renderer.sharedMaterials }] = node.Mesh;
 				}
 			}
@@ -1033,6 +1113,11 @@ namespace Cognitive3D.UnityGLTF
 			{
 				var filter = prim.GetComponent<MeshFilter>();
 				var renderer = prim.GetComponent<MeshRenderer>();
+				if (IsBakedLighting(renderer))
+				{
+					existingMeshId = null;
+					break;
+				}
 				key.Mesh = filter.sharedMesh;
 				key.Materials = renderer.sharedMaterials;
 
@@ -1085,6 +1170,12 @@ namespace Cognitive3D.UnityGLTF
 			var meshObj = filter.sharedMesh;
 
 			var renderer = gameObject.GetComponent<MeshRenderer>();
+
+			int lightmapIndex;
+			if (_lightmapBaker != null && _lightmapBaker.TryGetLightmapIndex(renderer, out lightmapIndex))
+			{
+				return ExportBakedLightingPrimitive(meshObj, renderer, lightmapIndex);
+			}
 
 			var materialsObj = renderer.sharedMaterials;
 
@@ -1187,6 +1278,152 @@ namespace Cognitive3D.UnityGLTF
 			}
 			return false;
 		}
+
+		#region Baked Lighting
+
+		/// <summary>
+		/// when exporting a scene with ExportSceneBakedLighting enabled, renders the lightmaps of exported renderers into lit textures
+		/// </summary>
+		private void BakeLighting(Transform[] rootObjTransforms)
+		{
+			if (Dynamic != null) { return; }
+			if (!Cognitive3D.Cognitive3D_Preferences.Instance.ExportSceneBakedLighting) { return; }
+			if (LightmapSettings.lightmaps == null || LightmapSettings.lightmaps.Length == 0)
+			{
+				Util.logDevelopment("Export baked lighting is enabled but the scene has no lightmaps");
+				return;
+			}
+
+			var candidates = new List<MeshRenderer>();
+			foreach (var root in rootObjTransforms)
+			{
+				if (root == null) { continue; }
+				candidates.AddRange(root.GetComponentsInChildren<MeshRenderer>(false));
+			}
+
+			_lightmapBaker = new LightmapBaker();
+			if (!_lightmapBaker.Bake(candidates))
+			{
+				_lightmapBaker.Dispose();
+				_lightmapBaker = null;
+			}
+		}
+
+		private void DisposeLightmapBaker()
+		{
+			if (_lightmapBaker != null)
+			{
+				_lightmapBaker.Dispose();
+				_lightmapBaker = null;
+			}
+		}
+
+		private bool IsBakedLighting(MeshRenderer renderer)
+		{
+			int lightmapIndex;
+			return _lightmapBaker != null && _lightmapBaker.TryGetLightmapIndex(renderer, out lightmapIndex);
+		}
+
+		/// <summary>
+		/// exports a lightmapped renderer using its lightmap uvs and a material that shows the baked lighting texture.
+		/// positions, normals and indices are shared between renderers using the same mesh. uvs are unique to each renderer
+		/// </summary>
+		private MeshPrimitive[] ExportBakedLightingPrimitive(Mesh meshObj, MeshRenderer renderer, int lightmapIndex)
+		{
+			BakedLightingMeshAccessors accessors;
+			if (!_bakedLightingMeshAccessors.TryGetValue(meshObj, out accessors))
+			{
+				accessors = new BakedLightingMeshAccessors();
+				accessors.Position = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(meshObj.vertices, SchemaExtensions.CoordinateSpaceConversionScale));
+				if (meshObj.normals.Length != 0)
+				{
+					accessors.Normal = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(meshObj.normals, SchemaExtensions.CoordinateSpaceConversionScale));
+				}
+				accessors.SubmeshIndices = new AccessorId[meshObj.subMeshCount];
+				for (var submesh = 0; submesh < meshObj.subMeshCount; submesh++)
+				{
+					var triangles = meshObj.GetTriangles(submesh);
+					if (triangles.Length == 0) { continue; }
+					accessors.SubmeshIndices[submesh] = ExportAccessor(SchemaExtensions.FlipFacesAndCopy(triangles), true);
+				}
+				_bakedLightingMeshAccessors[meshObj] = accessors;
+			}
+
+			var lightmapUVs = LightmapBaker.GetLightmapUVs(meshObj, renderer.lightmapScaleOffset);
+			var aTexcoord0 = ExportAccessor(SchemaExtensions.FlipTexCoordArrayVAndCopy(lightmapUVs));
+
+			var materialsObj = renderer.sharedMaterials;
+			var prims = new List<MeshPrimitive>(meshObj.subMeshCount);
+			for (var submesh = 0; submesh < meshObj.subMeshCount; submesh++)
+			{
+				if (accessors.SubmeshIndices[submesh] == null) { continue; }
+
+				var primitive = new MeshPrimitive();
+				primitive.Indices = accessors.SubmeshIndices[submesh];
+				primitive.Attributes = new Dictionary<string, AccessorId>();
+				primitive.Attributes.Add(SemanticProperties.POSITION, accessors.Position);
+				if (accessors.Normal != null)
+					primitive.Attributes.Add(SemanticProperties.NORMAL, accessors.Normal);
+				primitive.Attributes.Add(SemanticProperties.TexCoord(0), aTexcoord0);
+
+				var sourceMaterial = materialsObj[Mathf.Min(submesh, materialsObj.Length - 1)];
+				bool doubleSided = sourceMaterial != null && sourceMaterial.HasProperty("_Cull") && sourceMaterial.GetInt("_Cull") == (int)CullMode.Off;
+				primitive.Material = ExportBakedLightingMaterial(lightmapIndex, doubleSided);
+				prims.Add(primitive);
+			}
+
+			return prims.ToArray();
+		}
+
+		/// <summary>
+		/// one unlit material per lightmap (and per culling mode) that displays the baked lighting texture
+		/// </summary>
+		private MaterialId ExportBakedLightingMaterial(int lightmapIndex, bool doubleSided)
+		{
+			int key = lightmapIndex * 2 + (doubleSided ? 1 : 0);
+			MaterialId id;
+			if (_bakedLightingMaterials.TryGetValue(key, out id))
+			{
+				return id;
+			}
+
+			string name = "BakedLighting_" + lightmapIndex + (doubleSided ? "_DoubleSided" : "");
+			var material = new GLTFMaterial();
+			if (ExportNames)
+			{
+				material.Name = name;
+			}
+			material.AlphaMode = AlphaMode.OPAQUE;
+			material.DoubleSided = doubleSided;
+			material.PbrMetallicRoughness = new PbrMetallicRoughness()
+			{
+				MetallicFactor = 0,
+				RoughnessFactor = 1.0f,
+				BaseColorTexture = ExportTextureInfo(_lightmapBaker.GetAtlas(lightmapIndex), TextureMapType.Main, false, string.Empty)
+			};
+
+			material.Extensions = new Dictionary<string, IExtension>();
+			material.Extensions[KHRMaterialsUnlitExtension.EXTENSION_NAME] = new KHRMaterialsUnlitExtension();
+			if (!_root.ExtensionsUsed.Contains(KHRMaterialsUnlitExtension.EXTENSION_NAME))
+			{
+				_root.ExtensionsUsed.Add(KHRMaterialsUnlitExtension.EXTENSION_NAME);
+			}
+
+			//_materials is indexed alongside _root.Materials. the placeholder keeps them aligned without matching any scene material
+			_materials.Add(_lightmapBaker.CreatePlaceholderMaterial(name));
+
+			id = new MaterialId
+			{
+				Id = _root.Materials.Count,
+				Root = _root
+			};
+			_root.Materials.Add(material);
+			_bakedLightingMaterials.Add(key, id);
+
+			return id;
+		}
+
+		#endregion
 
 		private MaterialId ExportMaterial(Material materialObj)
 		{

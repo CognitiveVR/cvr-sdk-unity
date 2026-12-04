@@ -329,6 +329,20 @@ namespace Cognitive3D
 
             GUILayout.Space(6);
 
+            // ─── Export options ───
+            if (LightmapSettings.lightmaps != null && LightmapSettings.lightmaps.Length > 0)
+            {
+                bool bakeLighting = EditorGUILayout.ToggleLeft(
+                    new GUIContent("Bake lightmaps into exported textures", "Exports the scene's baked lighting so the dashboard shows the lighting seen in the Editor"),
+                    Cognitive3D_Preferences.Instance.ExportSceneBakedLighting);
+                if (bakeLighting != Cognitive3D_Preferences.Instance.ExportSceneBakedLighting)
+                {
+                    Cognitive3D_Preferences.Instance.ExportSceneBakedLighting = bakeLighting;
+                    EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
+                }
+                GUILayout.Space(6);
+            }
+
             // ─── Action buttons ───
             EditorGUILayout.BeginHorizontal();
 

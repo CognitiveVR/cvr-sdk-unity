@@ -334,6 +334,7 @@ namespace Cognitive3D
                         gm.AddItem(new GUIContent("Quarter Texture Resolution"), Cognitive3D_Preferences.Instance.TextureResize == 4, OnSelectQuarterResolution);
                         gm.AddSeparator("");
                         gm.AddItem(new GUIContent("Export lowest LOD meshes"), Cognitive3D_Preferences.Instance.ExportSceneLODLowest, OnToggleLODMeshes);
+                        gm.AddItem(new GUIContent("Bake lightmaps into scene textures"), Cognitive3D_Preferences.Instance.ExportSceneBakedLighting, OnToggleBakedLighting);
 
 #if UNITY_2020_1_OR_NEWER
                         gm.AddItem(new GUIContent("Include Disabled Dynamic Objects"), Cognitive3D_Preferences.Instance.IncludeDisabledDynamicObjects, OnToggleIncludeDisabledDynamics);
@@ -791,6 +792,10 @@ namespace Cognitive3D
         void OnToggleLODMeshes()
         {
             Cognitive3D_Preferences.Instance.ExportSceneLODLowest = !Cognitive3D_Preferences.Instance.ExportSceneLODLowest;
+        }
+        void OnToggleBakedLighting()
+        {
+            Cognitive3D_Preferences.Instance.ExportSceneBakedLighting = !Cognitive3D_Preferences.Instance.ExportSceneBakedLighting;
         }
 
         //Unity 2020.1+

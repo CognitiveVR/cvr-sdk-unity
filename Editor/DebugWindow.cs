@@ -123,6 +123,7 @@ namespace Cognitive3D
 
             sb.AppendLine("Texture Export Quality: " + p.TextureResize);
             sb.AppendLine("Export Lowest LOD from LODGroup Components: " + p.ExportSceneLODLowest);
+            sb.AppendLine("Export Baked Lighting: " + p.ExportSceneBakedLighting);
 
             sb.AppendLine("Scene Settings:");
 

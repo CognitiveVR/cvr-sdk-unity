@@ -104,6 +104,8 @@ namespace Cognitive3D
         public bool IncludeDisabledDynamicObjects = true;
         public int TextureResize = 2;
         public bool ExportSceneLODLowest = true;
+        //bake lightmaps into the exported scene's textures, so the dashboard shows the lighting seen in the Editor
+        public bool ExportSceneBakedLighting = false;
 
         public List<SceneSettings> sceneSettings = new List<SceneSettings>();
         //use scene path instead of sceneName, if possible
