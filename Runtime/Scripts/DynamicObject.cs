@@ -67,6 +67,8 @@ namespace Cognitive3D
         [SerializeField]
         internal string CustomId;
         public float UpdateRate = 0.1f;
+        internal string SyncId;
+        internal string OwnerId;
 
         [Tooltip("Check for changes every N rendered frames instead of every Update Rate seconds. Gives consistent frame-to-frame spacing and keeps objects sharing an interval (e.g. a rig and the object it carries) sampling on the same frames.")]
         public bool RecordEveryNthFrame = false;
@@ -105,12 +107,11 @@ namespace Cognitive3D
         private bool hasInitialized;
 
         #region Skeleton / Rig
-        //When enabled, this dynamic object ALSO records its skeleton (bones) to the rig stream: the manifest maps
-        //joint index -> glTF node name, and each data point sends only the changed local components per joint
-        //(delta encoded), plus the root world transform and an enabled flag. Reuses this object's id, MeshName,
-        //UpdateRate and the Position/Rotation/Scale thresholds above.
+        //When enabled, this dynamic object ALSO records its skeleton (bones) to the binary pose stream: a manifest
+        //maps joint index -> glTF node name, and each block sends the root world transform plus every joint's local
+        //pose (delta encoded, quantized, compressed). Reuses this object's id and MeshName.
 
-        [Tooltip("Also record this object's skeleton (bones) to the rig stream, in addition to the dynamic transform.")]
+        [Tooltip("Also record this object's skeleton (bones) to the binary pose stream, in addition to the dynamic transform.")]
         public bool TrackSkeleton = false;
 
         [Tooltip("Root bone of the skeleton. Defaults to this GameObject's transform.")]
@@ -128,9 +129,20 @@ namespace Cognitive3D
         int lastPoseTickFrame = -1; //pose stream samples once per real frame; SendData's flush loop re-enters OnUpdate and must not add samples
         #endregion
 
+        private bool isNetworkedObject;
+
         void DelayEnable(InputDevice device, XRNode node, bool isValid)
         {
             GameplayReferences.OnControllerValidityChange -= DelayEnable;
+            OnEnable();
+        }
+
+        void DelayEnableForNetwork(GameObject obj)
+        {
+            // Only process if this is the same GameObject
+            if (obj != gameObject) return;
+
+            MultiplayerUtil.OnNetworkObjectValid -= DelayEnableForNetwork;
             OnEnable();
         }
 
@@ -143,6 +155,19 @@ namespace Cognitive3D
             if (hasInitialized) { return; }
             StartingScale = transform.lossyScale;
             string registerMeshName = MeshName;
+
+            // Check if this is a networked object and if the network ID is not yet valid
+            isNetworkedObject = MultiplayerUtil.IsNetworkedObject(gameObject);
+            if (isNetworkedObject)
+            {
+                MultiplayerUtil.AddNetworkedDynamicObject(gameObject);
+                if (!MultiplayerUtil.IsNetworkObjectValid(gameObject))
+                {
+                    // NetworkObject is not valid yet, delay registration
+                    MultiplayerUtil.OnNetworkObjectValid += DelayEnableForNetwork;
+                    return;
+                }
+            }
 
             IsController = inputType == InputUtil.InputType.Controller || inputType == InputUtil.InputType.Hand;
 
@@ -236,7 +261,18 @@ namespace Cognitive3D
                 registerid = CustomId;
             }
 
-            var Data = new DynamicData(gameObject.name, registerid, registerMeshName, transform, transform.position, transform.rotation, transform.lossyScale, PositionThreshold, RotationThreshold, ScaleThreshold, UpdateRate, IsController, inputType.ToString(), controllerDisplayType.ToString(), IsRight);
+            if (isNetworkedObject)
+            {
+                if (MultiplayerUtil.IsPlayerAvatar(gameObject))
+                {
+                    OwnerId = MultiplayerUtil.GetOwnerId(gameObject);
+                }
+                else
+                {
+                    SyncId = MultiplayerUtil.GetNetworkId(gameObject);
+                }
+            }
+            var Data = new DynamicData(gameObject.name, registerid, registerMeshName, transform, transform.position, transform.rotation, transform.lossyScale, PositionThreshold, RotationThreshold, ScaleThreshold, UpdateRate, IsController, inputType.ToString(), controllerDisplayType.ToString(), IsRight, SyncId, OwnerId);
 
             //rigged object: don't self-record transform snapshots to the dynamic stream - its transform lives in the rig stream.
             Data.SkipTransformRecording = skipDynamicTransform;
@@ -465,6 +501,7 @@ namespace Cognitive3D
             }
 
             GameplayReferences.OnControllerValidityChange -= DelayEnable;
+            MultiplayerUtil.OnNetworkObjectValid -= DelayEnableForNetwork;
 
             PhysicsGaze.OnGazeTick -= SyncWithGazeTick;
 
@@ -486,13 +523,14 @@ namespace Cognitive3D
             DynamicManager.SetTransform(DataId, transform);
 
             Cognitive3D.DynamicManager.RemoveDynamicObject(DataId);
-            
+
             hasInitialized = false;
         }
 
         private void OnDestroy()
         {
             GameplayReferences.OnControllerValidityChange -= DelayEnable;
+            MultiplayerUtil.OnNetworkObjectValid -= DelayEnableForNetwork;
 
             PhysicsGaze.OnGazeTick -= SyncWithGazeTick;
 
