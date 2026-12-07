@@ -131,6 +131,9 @@ namespace Cognitive3D
             sensorUrl = string.Concat(Cognitive3D_Preferences.Instance.Protocol, "://", Cognitive3D_Preferences.Instance.Gateway, "/v", version, "/sensors/");
             fixationUrl = string.Concat(Cognitive3D_Preferences.Instance.Protocol, "://", Cognitive3D_Preferences.Instance.Gateway, "/v", version, "/fixations/");
             boundaryUrl = string.Concat(Cognitive3D_Preferences.Instance.Protocol, "://", Cognitive3D_Preferences.Instance.Gateway, "/v", version, "/boundary/");
+            //binary pose-block stream (Cap'n Proto envelope). Scene id + version travel inside the envelope,
+            //not in the URL, so this route takes no scene path segment or version query.
+            poseUrl = string.Concat(Cognitive3D_Preferences.Instance.Protocol, "://", Cognitive3D_Preferences.Instance.Gateway, "/v", version, "/pose");
             ApplicationKey = "APIKEY:DATA " + Cognitive3D_Preferences.Instance.ApplicationKey;
         }
         private static string dynamicUrl;
@@ -139,6 +142,7 @@ namespace Cognitive3D
         private static string sensorUrl;
         private static string fixationUrl;
         private static string boundaryUrl;
+        private static string poseUrl;
         internal static string ApplicationKey;
         //POST dynamics json data to scene explorer
         
@@ -180,6 +184,12 @@ namespace Cognitive3D
         internal static string PostBoundaryData(string sceneid, int versionnumber)
         {
             return string.Concat(boundaryUrl, sceneid, "?version=", versionnumber.ToString());
+        }
+
+        //POST binary pose-block envelope (Cap'n Proto) to the pose stream. Scene id + version are in the envelope.
+        internal static string PostPoseData()
+        {
+            return poseUrl;
         }
 
         //GET request question set

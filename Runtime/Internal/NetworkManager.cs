@@ -177,6 +177,7 @@ namespace Cognitive3D
         {
             // Retrieving the most recent response code to initiate the cooldown procedure
             lastResponseCode = responsecode;
+            lastResponseText = text; //TEMP DEBUG: used by rig-stream logging
 
             if (Cognitive3D_Preferences.Instance.EnableDevLogging)
                 InvokeNetworkResponse(responsecode, url, text);
@@ -389,6 +390,33 @@ namespace Cognitive3D
                 Util.logDevelopment(url + " " + stringcontent);
         }
 
+        //Experimental binary pose-block stream: POST a Cap'n Proto envelope (raw bytes) to /v0/pose.
+        //Minimal fire-and-forget for now (logs the response); it does not yet use the offline cache.
+        internal static void PostPoseEnvelope(string url, byte[] body)
+        {
+            if (instance == null) { return; }
+            var request = new UnityWebRequest(url, "POST");
+            request.uploadHandler = new UploadHandlerRaw(body);
+            request.downloadHandler = new DownloadHandlerBuffer();
+            request.SetRequestHeader("Content-Type", "application/octet-stream");
+            request.SetRequestHeader("X-HTTP-Method-Override", "POST");
+            request.SetRequestHeader("Authorization", CognitiveStatics.ApplicationKey);
+            activeRequests.Add(request);
+            instance.StartCoroutine(instance.PoseResponse(request, body.Length, url));
+        }
+
+        IEnumerator PoseResponse(UnityWebRequest request, int bodyLength, string url)
+        {
+            yield return request.SendWebRequest();
+            //only log failures; successful uploads stay quiet
+            if (request.result != UnityWebRequest.Result.Success || request.responseCode < 200 || request.responseCode >= 300)
+            {
+                Debug.LogWarning($"[POSE UPLOAD] failed code={request.responseCode} bytes={bodyLength} url={url}");
+            }
+            activeRequests.Remove(request);
+            request.Dispose();
+        }
+
         private async Task AsyncWaitForFullResponse(UnityWebRequest www, string contents, FullResponse callback, bool autoDispose)
         {
             float time = 0;
@@ -434,6 +462,7 @@ namespace Cognitive3D
         }
 
         int lastResponseCode;
+        string lastResponseText; //TEMP DEBUG: last POST response body, used by rig-stream logging
         bool lastRequestFailed;
         float clockTime;
         float currentDelay = minRetryDelay;
