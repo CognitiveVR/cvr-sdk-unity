@@ -68,6 +68,11 @@ namespace Cognitive3D
         internal string CustomId;
         public float UpdateRate = 0.1f;
 
+        [Tooltip("Check for changes every N rendered frames instead of every Update Rate seconds. Gives consistent frame-to-frame spacing and keeps objects sharing an interval (e.g. a rig and the object it carries) sampling on the same frames.")]
+        public bool RecordEveryNthFrame = false;
+
+        [Tooltip("When 'Record Every Nth Frame' is on: check every N rendered frames. 1 = every frame, 2 = every 2nd frame, etc.")]
+        public int FrameInterval = 2;
 
         //only used to indicate that the mesh needs to be exported/uploaded. false for controllers
         public bool UseCustomMesh
@@ -99,6 +104,30 @@ namespace Cognitive3D
         public bool SyncWithPlayerGazeTick;
         private bool hasInitialized;
 
+        #region Skeleton / Rig
+        //When enabled, this dynamic object ALSO records its skeleton (bones) to the rig stream: the manifest maps
+        //joint index -> glTF node name, and each data point sends only the changed local components per joint
+        //(delta encoded), plus the root world transform and an enabled flag. Reuses this object's id, MeshName,
+        //UpdateRate and the Position/Rotation/Scale thresholds above.
+
+        [Tooltip("Also record this object's skeleton (bones) to the rig stream, in addition to the dynamic transform.")]
+        public bool TrackSkeleton = false;
+
+        [Tooltip("Root bone of the skeleton. Defaults to this GameObject's transform.")]
+        public Transform SkeletonRoot;
+
+        [Tooltip("True for a skinned mesh rig (bones drive one mesh). False for a rigid rig whose parts are bone-parented MeshRenderers.")]
+        public bool RiggedSkinMesh = true;
+
+        //skeleton, built once on registration
+        Transform[] rigJoints;             //all joint transforms in skeleton order; index 0 is the root
+
+        string rigDataId;      //id used for the pose stream - same as this dynamic object's id
+        bool rigRegistered;
+        Serialization.PoseBlockRecorder poseRecorder; //binary pose-block stream
+        int lastPoseTickFrame = -1; //pose stream samples once per real frame; SendData's flush loop re-enters OnUpdate and must not add samples
+        #endregion
+
         void DelayEnable(InputDevice device, XRNode node, bool isValid)
         {
             GameplayReferences.OnControllerValidityChange -= DelayEnable;
@@ -107,6 +136,9 @@ namespace Cognitive3D
 
         private void OnEnable()
         {
+            //skeleton/rig recording is driven centrally by the DynamicManager (registered in RegisterDynamicObject)
+            if (TrackSkeleton && SkeletonRoot == null) { SkeletonRoot = transform; }
+
             //already initialized, skip
             if (hasInitialized) { return; }
             StartingScale = transform.lossyScale;
@@ -172,7 +204,25 @@ namespace Cognitive3D
         
         private void RegisterDynamicObject(string registerMeshName)
         {
-            if (SyncWithPlayerGazeTick)
+            //A rigged object's transform is carried by the rig stream (root p/r), so it does NOT self-record to the dynamic stream.
+            bool skipDynamicTransform = TrackSkeleton;
+
+            //temporary: controllers record faster than the 10 Hz default - frame-based (every N frames) or ~30 Hz time-based
+            if (IsController && !skipDynamicTransform)
+            {
+                if (DynamicManager.ControllerFrameBased)
+                {
+                    RecordEveryNthFrame = true;
+                    FrameInterval = DynamicManager.ControllerFrameInterval;
+                }
+                else
+                {
+                    UpdateRate = 1f / 30f;
+                }
+            }
+
+            //gaze sync is just another recording clock; suppress it when the transform is driven elsewhere
+            if (SyncWithPlayerGazeTick && !skipDynamicTransform)
             {
                 UpdateRate = 64;
                 PhysicsGaze.OnGazeTick += SyncWithGazeTick;
@@ -187,6 +237,13 @@ namespace Cognitive3D
             }
 
             var Data = new DynamicData(gameObject.name, registerid, registerMeshName, transform, transform.position, transform.rotation, transform.lossyScale, PositionThreshold, RotationThreshold, ScaleThreshold, UpdateRate, IsController, inputType.ToString(), controllerDisplayType.ToString(), IsRight);
+
+            //rigged object: don't self-record transform snapshots to the dynamic stream - its transform lives in the rig stream.
+            Data.SkipTransformRecording = skipDynamicTransform;
+
+            //frame-count sampling for the transform (moot when the transform is externally driven)
+            Data.UseFrameInterval = RecordEveryNthFrame && !SyncWithPlayerGazeTick && !skipDynamicTransform;
+            Data.FrameInterval = Mathf.Max(1, FrameInterval);
 
             DataId = Data.Id;
 
@@ -217,6 +274,9 @@ namespace Cognitive3D
             }
 
             hasInitialized = true;
+
+            //now that the dynamic id exists, register the rig so the DynamicManager drives its skeleton recording
+            if (TrackSkeleton) { DynamicManager.RegisterRig(this); }
         }
 
         //used by controller input tracker component to get the controller display type after initialize tries to identify it or fall back
@@ -396,6 +456,14 @@ namespace Cognitive3D
 
         private void OnDisable()
         {
+            //skeleton/rig teardown - mark disabled in the rig stream, then stop the manager from driving it
+            if (TrackSkeleton)
+            {
+                if (poseRecorder != null) { poseRecorder.DisableAndFlush(rigJoints); } //mark hidden (enabled=false) + flush
+                DynamicManager.RemoveRig(this);
+                rigRegistered = false;
+            }
+
             GameplayReferences.OnControllerValidityChange -= DelayEnable;
 
             PhysicsGaze.OnGazeTick -= SyncWithGazeTick;
@@ -450,6 +518,167 @@ namespace Cognitive3D
             }
             hasInitialized = false;
         }
+
+        #region Skeleton / Rig recording
+
+        //Called by the DynamicManager on session begin / when registered mid-session: builds the skeleton (once)
+        //and (re)starts the pose recorder so the next block sends a fresh manifest + baseline.
+        internal void RigBuildAndManifest()
+        {
+            //NOTE: do NOT gate on Cognitive3D_Manager.IsInitialized here. DynamicManager.Initialize() (which runs this
+            //for every registered rig on session begin) is called BEFORE the manager sets IsInitialized = true, so a
+            //guard here would skip every rig that exists at session start - exactly like the dynamic-manifest loop
+            //beside it, which is also unguarded. The RegisterRig (mid-session) path already checks IsInitialized.
+            rigDataId = GetId();
+            if (string.IsNullOrEmpty(rigDataId)) { rigDataId = string.IsNullOrEmpty(MeshName) ? gameObject.name : MeshName; }
+
+            if (rigJoints == null) { RigBuildSkeleton(); }
+
+            if (DynamicManager.CapturePoseStream && rigJoints != null && rigJoints.Length > 0)
+            {
+                if (poseRecorder == null)
+                {
+                    poseRecorder = new Serialization.PoseBlockRecorder(
+                        rigJoints.Length, Serialization.PoseSteps.Default, DynamicManager.PoseStreamCodec, 5000000, OnPoseBlockReady); // 5 s blocks (or 2 MB dense, whichever first); bundled for upload by PoseUploadManager
+                }
+                poseRecorder.OnManifestSent();
+            }
+
+            rigRegistered = true;
+        }
+
+        //Flush the last partial pose block (called by the DynamicManager on session end / scene change).
+        internal void FlushPoseStream()
+        {
+            if (poseRecorder != null) { poseRecorder.Flush(); }
+        }
+
+        //A finished pose block: upload it (with this object's manifest when the block starts a new baseline).
+        void OnPoseBlockReady(Serialization.PoseBlockEncoder.Result block, bool resetBefore, uint seq)
+        {
+            Serialization.PosePayloadEnvelope.Manifest manifest = null;
+            if (resetBefore && rigJoints != null)
+            {
+                var joints = new System.Collections.Generic.List<Serialization.PosePayloadEnvelope.Joint>(rigJoints.Length);
+                for (int i = 0; i < rigJoints.Length; i++)
+                {
+                    joints.Add(new Serialization.PosePayloadEnvelope.Joint((uint)i, rigJoints[i] != null ? rigJoints[i].name : ""));
+                }
+                manifest = new Serialization.PosePayloadEnvelope.Manifest
+                {
+                    ManifestId = rigDataId,
+                    Name = gameObject.name,
+                    Mesh = MeshName,
+                    FileType = "gltf",
+                    RiggingMappingType = "jointID",
+                    Root = "",
+                    Joints = joints,
+                    FirstSeq = seq,
+                };
+            }
+            PoseUploadManager.Enqueue(rigDataId, block, resetBefore, seq, manifest);
+        }
+
+        //Called by the DynamicManager on scene change: re-send the manifest and re-baseline (consumer re-inits)
+        internal void RigReManifest()
+        {
+            if (!rigRegistered) { return; }
+            if (poseRecorder != null) { poseRecorder.OnManifestSent(); }
+        }
+
+        /// <summary>
+        /// Returns the ordered bone/joint transforms for this rig (root first). Shared by the runtime recorder
+        /// and the editor GLTF exporter so the manifest joint names line up with the exported skeleton nodes.
+        /// </summary>
+        public Transform[] GetBoneTransforms()
+        {
+            if (SkeletonRoot == null) { SkeletonRoot = transform; }
+
+            var collected = new List<Transform>();
+
+            //SKINNED rig: joints = the union of every SkinnedMeshRenderer's bone list, kept in smr.bones order.
+            //Search from the DynamicObject (NOT SkeletonRoot) so this matches how the GLTF exporter finds the
+            //skinned meshes - the skinned meshes are often siblings of the skeleton, not children of it. The
+            //exporter writes skin.joints straight from smr.bones with no reordering, and Session Replay maps the
+            //stream joint index to the glTF joint index positionally, so the order here must match smr.bones 1:1.
+            SkinnedMeshRenderer[] skinnedMeshes = GetComponentsInChildren<SkinnedMeshRenderer>();
+
+            foreach (var smr in skinnedMeshes)
+            {
+                if (smr == null || smr.bones == null || smr.bones.Length == 0) { continue; }
+                //match the exporter: active meshes with geometry, owned by this dynamic (a nested DynamicObject exports its own skin)
+                if (!smr.gameObject.activeInHierarchy || smr.sharedMesh == null) { continue; }
+                if (smr.GetComponentInParent<DynamicObject>() != this) { continue; }
+                for (int i = 0; i < smr.bones.Length; i++)
+                {
+                    Transform b = smr.bones[i];
+                    if (b == null || collected.Contains(b)) { continue; }
+                    collected.Add(b);
+                }
+            }
+
+            if (collected.Count == 0)
+            {
+                //RIGID rig (no skinning): bones = transforms that don't carry renderable geometry
+                collected.Add(SkeletonRoot);
+                for (int i = 0; i < SkeletonRoot.childCount; i++)
+                {
+                    RigCollectBonesExcludingMeshes(SkeletonRoot.GetChild(i), collected);
+                }
+            }
+
+            return collected.ToArray();
+        }
+
+        void RigBuildSkeleton()
+        {
+            //joint 0 is the skeleton root bone (skin.skeleton in the glTF); the pose stream sends its WORLD pose as
+            //the block root and every other bone as a local pose, matching the exported skeleton node order 1:1.
+            rigJoints = GetBoneTransforms();
+        }
+
+        //bones only: a transform with renderable geometry is a mesh part, not a bone (skipped, but still recursed).
+        //subtrees the GLTF exporter leaves out are skipped entirely, since they can't be skin joints: inactive objects
+        //and nested dynamics (they export and record on their own)
+        void RigCollectBonesExcludingMeshes(Transform t, List<Transform> list)
+        {
+            if (!t.gameObject.activeInHierarchy) { return; }
+            DynamicObject nested = t.GetComponent<DynamicObject>();
+            if (nested != null && nested != this) { return; }
+            bool isMeshObject = t.GetComponent<MeshRenderer>() != null
+                || t.GetComponent<MeshFilter>() != null
+                || t.GetComponent<SkinnedMeshRenderer>() != null;
+            if (!isMeshObject) { list.Add(t); }
+            for (int i = 0; i < t.childCount; i++)
+            {
+                RigCollectBonesExcludingMeshes(t.GetChild(i), list);
+            }
+        }
+
+        //Driven by the DynamicManager each update: sample the pose block stream once per real frame.
+        internal void RigTick()
+        {
+            if (!rigRegistered) { return; }
+
+            //pose-block stream samples densely (once per real frame).
+            //Guard against SendData's flush loop, which re-enters OnUpdate several times in one frame.
+            if (poseRecorder != null && Time.frameCount != lastPoseTickFrame)
+            {
+                lastPoseTickFrame = Time.frameCount;
+                poseRecorder.Tick(rigJoints);
+            }
+        }
+
+        /// <summary>
+        /// Marks the rig as tracked/untracked (e.g. call SetRigTracked(false) when hand tracking is lost). While
+        /// untracked the pose stream records the object as hidden (enabled=false) instead of its pose.
+        /// </summary>
+        public void SetRigTracked(bool tracked)
+        {
+            if (poseRecorder != null) { poseRecorder.SetEnabled(tracked); }
+        }
+
+        #endregion
 
 #if UNITY_EDITOR
         private void Reset()

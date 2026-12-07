@@ -18,6 +18,51 @@ namespace Cognitive3D
         //this can track up to 16 dynamic objects that appear in a session without a custom id. this helps session json reduce the number of entries in the manifest
         internal static DynamicObjectId[] DynamicObjectIdArray = new DynamicObjectId[16];
 
+        //dynamic objects that also record a skeleton (rig). The manager drives their pose recording centrally,
+        //instead of each object subscribing to the update loop itself.
+        internal static readonly List<DynamicObject> ActiveRigs = new List<DynamicObject>();
+
+        //enable the binary pose-block (skeletal) stream and pick its compression codec.
+        internal static bool CapturePoseStream = true;
+        internal static Serialization.PoseBlockCodec.Codec PoseStreamCodec = Serialization.PoseBlockCodec.Codec.Zstd;
+        //run the pose encode + compression on a background thread (keeps the once/sec encode spike off the frame)
+        internal static bool PoseEncodeOffThread = true;
+        //TEMP: record controllers on a frame cadence (every N frames) instead of the time-based rate. Remove later.
+        internal static bool ControllerFrameBased = true;
+        internal static int ControllerFrameInterval = 2;
+
+        /// <summary>
+        /// Registers a rigged dynamic object so the manager drives its skeleton recording. Builds + sends the
+        /// skeleton manifest immediately if a session is already running.
+        /// </summary>
+        internal static void RegisterRig(DynamicObject dynamicObject)
+        {
+            if (dynamicObject == null || ActiveRigs.Contains(dynamicObject)) { return; }
+            ActiveRigs.Add(dynamicObject);
+            if (Cognitive3D_Manager.IsInitialized) { dynamicObject.RigBuildAndManifest(); }
+        }
+
+        //flush each rig's last partial pose block when the session ends (otherwise the final, sub-interval
+        //block is never sent, so the backend only ever sees full-size blocks). Two parts, per spec rule 5:
+        //send the already-encoded queue first so it doesn't wait behind closing + encoding the open blocks.
+        static void FlushPoseStreams()
+        {
+            PoseUploadManager.FlushAll(); //(1) send the queue as it is now
+
+            for (int i = 0; i < ActiveRigs.Count; i++)
+            {
+                if (ActiveRigs[i] != null) { ActiveRigs[i].FlushPoseStream(); } //(2) close each rig's open block
+            }
+            //(3) wait for the just-closed blocks to encode (they enqueue), then send them as a second part
+            if (PoseEncodeOffThread) { Serialization.PoseEncodeWorker.FlushAndDrain(); }
+            PoseUploadManager.FlushAll();
+        }
+
+        internal static void RemoveRig(DynamicObject dynamicObject)
+        {
+            ActiveRigs.Remove(dynamicObject);
+        }
+
         public delegate void onDynamicRecorded(string name, string mesh, double time, Vector3 pos, Quaternion rot, Vector3 scale);
         //used by active session view
         public static event onDynamicRecorded OnDynamicRecorded;
@@ -34,10 +79,12 @@ namespace Cognitive3D
             Cognitive3D_Manager.OnUpdate -= OnUpdate;
             Cognitive3D_Manager.OnLevelLoaded -= OnSceneLoaded;
             PhysicsGaze.OnGazeTick -= OnGazeTick;
+            Cognitive3D_Manager.OnPreSessionEnd -= FlushPoseStreams;
 
             Cognitive3D_Manager.OnUpdate += OnUpdate;
             Cognitive3D_Manager.OnLevelLoaded += OnSceneLoaded;
             PhysicsGaze.OnGazeTick += OnGazeTick;
+            Cognitive3D_Manager.OnPreSessionEnd += FlushPoseStreams;          //flush the last partial pose block before the session closes
 
             //when the cognitive3d manager begins a new session, should mark all data in ActiveDynamicObjectsArray as needing to send manifest again
             for(int i = 0; i< ActiveDynamicObjectsArray.Length;i++)
@@ -47,6 +94,13 @@ namespace Cognitive3D
                     CoreInterface.WriteDynamicManifestEntry(ActiveDynamicObjectsArray[i]);
                     InvokeDynamicRecorded(ActiveDynamicObjectsArray[i].Id, ActiveDynamicObjectsArray[i].MeshName, Util.Timestamp(Time.frameCount), ActiveDynamicObjectsArray[i].LastPosition, ActiveDynamicObjectsArray[i].LastRotation, ActiveDynamicObjectsArray[i].LastScale);
                 }
+            }
+
+            //(re)build and send the skeleton manifest for every registered rig on session begin
+            PoseUploadManager.ResetSession();
+            for (int i = 0; i < ActiveRigs.Count; i++)
+            {
+                if (ActiveRigs[i] != null) { ActiveRigs[i].RigBuildAndManifest(); }
             }
         }
 
@@ -1107,6 +1161,16 @@ namespace Cognitive3D
 
             // Process dynamic objects (controllers are synced with gaze via OnGazeTick)
             ProcessDynamicArray(ref ActiveDynamicObjectsArray, deltaTime, ref numTicks);
+
+            // Drive skeleton (rig) recording for rigged dynamic objects
+            for (int i = 0; i < ActiveRigs.Count; i++)
+            {
+                if (ActiveRigs[i] != null) { ActiveRigs[i].RigTick(); }
+            }
+
+            //off-thread encode: run the callback (enqueue onto the upload bundle) for blocks the worker finished
+            if (PoseEncodeOffThread) { Serialization.PoseEncodeWorker.DrainResults(); }
+            PoseUploadManager.Tick(); //flush the upload bundle once it hits the byte quota or the fixed cadence
         }
 
         private static void ProcessDynamicArray(ref DynamicData[] array, float deltaTime, ref int numTicks)
@@ -1115,12 +1179,42 @@ namespace Cognitive3D
             {
                 if (!array[index].active) continue;
 
-                if (!array[index].dirty && array[index].UpdateInterval < array[index].DesiredUpdateRate) 
+                //rigged objects and synced followers don't self-record transform snapshots here (the rig stream /
+                //their master carries the transform). Still fall through when being removed, for clean teardown.
+                if (array[index].SkipTransformRecording && !array[index].remove) { continue; }
+
+                if (array[index].UseFrameInterval)
                 {
-                    array[index].UpdateInterval += deltaTime; 
-                    continue;
+                    //frame-count cadence: check every N rendered frames. Consistent frame-to-frame spacing so
+                    //objects sharing an interval (e.g. a rig and the object it carries) sample on the same frames.
+                    array[index].FrameCounter++;
+                    if (!array[index].dirty && array[index].FrameCounter < array[index].FrameInterval)
+                    {
+                        continue;
+                    }
+                    array[index].FrameCounter = 0;
                 }
-                array[index].UpdateInterval = 0;
+                else
+                {
+                    //accumulate first, then check - so the frame that crosses the threshold is the frame we sample on
+                    array[index].UpdateInterval += deltaTime;
+                    if (!array[index].dirty && array[index].UpdateInterval < array[index].DesiredUpdateRate)
+                    {
+                        continue;
+                    }
+                    if (array[index].UpdateInterval >= array[index].DesiredUpdateRate)
+                    {
+                        //carry the overshoot instead of resetting to 0 so the long-run average matches DesiredUpdateRate
+                        array[index].UpdateInterval -= array[index].DesiredUpdateRate;
+                        //sub-frame rate (requested faster than the frame rate): record every frame without accruing debt
+                        if (array[index].UpdateInterval > array[index].DesiredUpdateRate) { array[index].UpdateInterval = 0; }
+                    }
+                    else
+                    {
+                        //dirty (moved past threshold) before the interval elapsed - start a fresh cycle
+                        array[index].UpdateInterval = 0;
+                    }
+                }
 
                 bool writeData = array[index].dirty;
 
@@ -1279,12 +1373,37 @@ namespace Cognitive3D
                     continue;
                 }
 
-                if (!array[inputIndex].dirty && array[inputIndex].UpdateInterval < array[inputIndex].DesiredUpdateRate)
+                if (array[inputIndex].UseFrameInterval)
                 {
-                    array[inputIndex].UpdateInterval += deltaTime;
-                    continue;
+                    //frame-count cadence: record every N rendered frames (consistent frame-to-frame spacing)
+                    array[inputIndex].FrameCounter++;
+                    if (!array[inputIndex].dirty && array[inputIndex].FrameCounter < array[inputIndex].FrameInterval)
+                    {
+                        continue;
+                    }
+                    array[inputIndex].FrameCounter = 0;
                 }
-                array[inputIndex].UpdateInterval = 0;
+                else
+                {
+                    //accumulate first, then check - so the frame that crosses the threshold is the frame we sample on
+                    array[inputIndex].UpdateInterval += deltaTime;
+                    if (!array[inputIndex].dirty && array[inputIndex].UpdateInterval < array[inputIndex].DesiredUpdateRate)
+                    {
+                        continue;
+                    }
+                    if (array[inputIndex].UpdateInterval >= array[inputIndex].DesiredUpdateRate)
+                    {
+                        //carry the overshoot instead of resetting to 0 so the long-run average matches DesiredUpdateRate
+                        array[inputIndex].UpdateInterval -= array[inputIndex].DesiredUpdateRate;
+                        //sub-frame rate (requested faster than the frame rate): record every frame without accruing debt
+                        if (array[inputIndex].UpdateInterval > array[inputIndex].DesiredUpdateRate) { array[inputIndex].UpdateInterval = 0; }
+                    }
+                    else
+                    {
+                        //dirty (moved past threshold) before the interval elapsed - start a fresh cycle
+                        array[inputIndex].UpdateInterval = 0;
+                    }
+                }
 
                 bool writeData = array[inputIndex].dirty;
 
@@ -1450,6 +1569,12 @@ namespace Cognitive3D
                             }
                         }
                     }
+                }
+
+                //re-send the skeleton manifest for every rig in the new scene
+                for (int i = 0; i < ActiveRigs.Count; i++)
+                {
+                    if (ActiveRigs[i] != null) { ActiveRigs[i].RigReManifest(); }
                 }
             }
         }

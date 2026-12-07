@@ -37,6 +37,27 @@ namespace Cognitive3D
         public float UpdateInterval;
 
         /// <summary>
+        /// if true, check for changes every FrameInterval rendered frames instead of every DesiredUpdateRate seconds.
+        /// Gives consistent frame-to-frame cadence so multiple objects (e.g. a rig and a carried object) stay in sync.
+        /// </summary>
+        public bool UseFrameInterval;
+        /// <summary>
+        /// number of rendered frames between change checks when UseFrameInterval is true
+        /// </summary>
+        public int FrameInterval;
+        /// <summary>
+        /// internally tracked frames since last check (UseFrameInterval)
+        /// </summary>
+        public int FrameCounter;
+
+        /// <summary>
+        /// if true, this object does not self-record transform snapshots in the dynamic stream (its cadence is
+        /// suppressed). Used for rigged objects (transform lives in the rig stream) and for synced followers
+        /// (written only when their master drives them). Remove/enable handling still runs.
+        /// </summary>
+        public bool SkipTransformRecording;
+
+        /// <summary>
         /// if the dynamic data should write the next time tick reaches it. if set externally, doesn't need to wait for update time
         /// </summary>
         public bool dirty;
@@ -97,6 +118,10 @@ namespace Cognitive3D
 
             DesiredUpdateRate = updateInterval;
             UpdateInterval = 0;
+            UseFrameInterval = false;
+            FrameInterval = 1;
+            FrameCounter = 0;
+            SkipTransformRecording = false;
         }
 
         // Used for controllers/hands
@@ -135,6 +160,10 @@ namespace Cognitive3D
 
             DesiredUpdateRate = updateInterval;
             UpdateInterval = 0;
+            UseFrameInterval = false;
+            FrameInterval = 1;
+            FrameCounter = 0;
+            SkipTransformRecording = false;
         }
     }
 }

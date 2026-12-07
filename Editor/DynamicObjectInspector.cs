@@ -67,6 +67,13 @@ namespace Cognitive3D
             var syncWithGaze = serializedObject.FindProperty("SyncWithPlayerGazeTick");
             var idPool = serializedObject.FindProperty("IdPool");
 
+            //skeleton / rig properties
+            var trackSkeleton = serializedObject.FindProperty("TrackSkeleton");
+            var skeletonRoot = serializedObject.FindProperty("SkeletonRoot");
+            var riggedSkinMesh = serializedObject.FindProperty("RiggedSkinMesh");
+            var recordEveryNthFrame = serializedObject.FindProperty("RecordEveryNthFrame");
+            var frameInterval = serializedObject.FindProperty("FrameInterval");
+
             foreach (var t in serializedObject.targetObjects) //makes sure a custom id is valid
             {
                 var dynamic = t as DynamicObject;
@@ -277,9 +284,18 @@ namespace Cognitive3D
                 EditorGUI.indentLevel++;
 
                 EditorGUILayout.PropertyField(syncWithGaze, new GUIContent("Sync with Gaze", "Records the transform of the Dynamic Object on the same frame as gaze. This will smooth the movement of this object in SceneExplorer relative to the player"));
+
                 EditorGUI.BeginDisabledGroup(syncWithGaze.boolValue);
-                EditorGUILayout.PropertyField(updateRate, new GUIContent("Update Rate", "This indicates the time interval to check if this Dynamic Object has moved"), GUILayout.MinWidth(50));
-                updateRate.floatValue = Mathf.Max(0.1f, updateRate.floatValue);
+                EditorGUILayout.PropertyField(recordEveryNthFrame, new GUIContent("Record Every Nth Frame", "Check for changes every N rendered frames instead of every Update Rate seconds. Consistent frame-to-frame cadence that keeps related objects (e.g. a rig and the object it carries) sampling on the same frames"));
+                if (recordEveryNthFrame.boolValue)
+                {
+                    EditorGUILayout.PropertyField(frameInterval, new GUIContent("Frame Interval", "Check every N rendered frames. 1 = every frame, 2 = every 2nd frame, etc."));
+                    frameInterval.intValue = Mathf.Max(1, frameInterval.intValue);
+                }
+                EditorGUI.EndDisabledGroup();
+
+                EditorGUI.BeginDisabledGroup(syncWithGaze.boolValue || recordEveryNthFrame.boolValue);
+                EditorGUILayout.PropertyField(updateRate, new GUIContent("Update Rate", "Time interval (seconds) to check if this Dynamic Object has moved. Ignored when 'Record Every Nth Frame' is on"), GUILayout.MinWidth(50));
                 EditorGUI.EndDisabledGroup();
 
                 EditorGUILayout.PropertyField(positionThreshold, new GUIContent("Position Threshold", "Meters the object must move to write a new snapshot"));
@@ -291,6 +307,18 @@ namespace Cognitive3D
                 EditorGUILayout.PropertyField(scaleThreshold, new GUIContent("Scale Threshold", "Scale multiplier that must be exceeded to write a new snapshot"));
                 scaleThreshold.floatValue = Mathf.Max(0, scaleThreshold.floatValue);
                 EditorGUI.EndDisabledGroup();
+                EditorGUI.indentLevel--;
+
+                //Skeleton / Rig
+                GUILayout.Space(5);
+                GUILayout.Label("Skeleton / Rig", EditorStyles.boldLabel);
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(trackSkeleton, new GUIContent("Track Skeleton", "Also record this object's skeleton (per-joint bone poses) to the binary pose stream, in addition to the dynamic transform"));
+                if (trackSkeleton.boolValue)
+                {
+                    EditorGUILayout.PropertyField(skeletonRoot, new GUIContent("Skeleton Root", "Root bone of the skeleton. Defaults to this GameObject's transform"));
+                    EditorGUILayout.PropertyField(riggedSkinMesh, new GUIContent("Rigged Skin Mesh", "On for a skinned mesh rig; off for a rigid rig whose parts are bone-parented MeshRenderers"));
+                }
                 EditorGUI.indentLevel--;
             } //advanced foldout
 
