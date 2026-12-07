@@ -291,6 +291,34 @@ namespace Cognitive3D.UnityGLTF
 		private readonly Dictionary<PrimKey, MeshId> _primOwner = new Dictionary<PrimKey, MeshId>();
 		private readonly Dictionary<Mesh, MeshPrimitive[]> _meshToPrims = new Dictionary<Mesh, MeshPrimitive[]>();
 
+		//skinned-mesh (rig) export. When true, SkinnedMeshRenderers are exported with a glTF skin
+		//(skeleton + joints + inverseBindMatrices + JOINTS_0/WEIGHTS_0) instead of being baked to a static mesh.
+		public bool ExportSkinnedMeshes = false;
+		//maps every exported transform to its node id so skins can resolve their joint/skeleton node references
+		private readonly Dictionary<Transform, NodeId> _exportedNodes = new Dictionary<Transform, NodeId>();
+		//skins are resolved after the whole node tree exists (joint node ids must already be assigned)
+		private readonly List<KeyValuePair<Node, SkinnedMeshRenderer>> _pendingSkins = new List<KeyValuePair<Node, SkinnedMeshRenderer>>();
+
+		//rigged dynamic with one or more SkinnedMeshRenderers (e.g. a character split into body/hair/clothes meshes):
+		//when SkinJointOrder is set, ALL of the dynamic's skinned meshes are written as ONE glTF mesh (a primitive per
+		//material) bound to ONE skin whose joints follow SkinJointOrder - DynamicObject.GetBoneTransforms(), the same
+		//order the rig stream uses - so stream joint index N == glTF joint N regardless of how the model is split.
+		public Transform[] SkinJointOrder;
+		private bool _combinedSkinExported;
+		private Node _combinedSkinNode;
+		private Matrix4x4[] _combinedSkinBindposes;
+
+		//rigid-rig skin export. For a rig whose mesh parts are plain MeshRenderers parented under bones
+		//(no SkinnedMeshRenderer), each part is bound to its bone with a single-bone skin so the exported glTF still
+		//carries a real skeleton (skins/joints). RigBones is the ordered bone list (root first) from DynamicObject.GetBoneTransforms().
+		public bool ExportRigidRigAsSkin = false;
+		public Transform[] RigBones;
+		private Dictionary<Transform, int> _rigBoneIndex;
+		private readonly List<Node> _pendingRigidPartNodes = new List<Node>();
+		//skinned rigid-part nodes are hoisted to the scene root (identity transform) so no bone ancestor transform
+		//stacks on top of the skin. Collected during export, added to the scene after the tree is built.
+		private readonly List<NodeId> _rigidPartRootNodes = new List<NodeId>();
+
 		// Settings
 		public static bool ExportNames = true; //MUST BE TRUE
 		public static bool RequireExtensions = false; //PROBABLY FALSE
@@ -346,6 +374,7 @@ namespace Cognitive3D.UnityGLTF
 				Nodes = new List<Node>(),
 				Samplers = new List<Sampler>(),
 				Scenes = new List<GLTFScene>(),
+				Skins = new List<Skin>(),
 				Textures = new List<GLTFTexture>()
 			};
 
@@ -639,6 +668,16 @@ namespace Cognitive3D.UnityGLTF
 				scene.Nodes.Add(ExportNode(transform));
 			}
 
+			//all nodes now exist - safe to resolve skin joint/skeleton node references
+			ResolveSkins();
+			ResolveRigidSkin();
+
+			//add hoisted rigid-part nodes at the scene root (they were exported but not nested under a bone)
+			for (int i = 0; i < _rigidPartRootNodes.Count; i++)
+			{
+				scene.Nodes.Add(_rigidPartRootNodes[i]);
+			}
+
 			_root.Scenes.Add(scene);
 
 			return new SceneId
@@ -748,11 +787,37 @@ namespace Cognitive3D.UnityGLTF
 				Root = _root
 			};
 			_root.Nodes.Add(node);
+			_exportedNodes[nodeTransform] = id; //needed for skin joint/skeleton resolution
 
 			// children that are primitives get put in a mesh
 			GameObject[] primitives, nonPrimitives;
 			FilterPrimitives(nodeTransform, out primitives, out nonPrimitives);
-			if (primitives.Length > 0)
+
+			//rigid-rig part - this node carries mesh geometry and belongs to a bone-parented rig.
+			//Bind it to its bone with a single-bone skin instead of exporting a plain (unbound) mesh.
+			bool handledAsRigidPart = false;
+			if (ExportRigidRigAsSkin && RigBones != null && primitives.Length > 0)
+			{
+				var partFilter = nodeTransform.GetComponent<MeshFilter>();
+				var partRenderer = nodeTransform.GetComponent<MeshRenderer>();
+				int boneIndex = (partFilter != null && partRenderer != null) ? FindNearestRigBoneIndex(nodeTransform) : -1;
+				if (boneIndex >= 0 && partFilter.sharedMesh != null && partFilter.sharedMesh.vertexCount > 0)
+				{
+					//bake the part's vertices into the dynamic's root space (its rest pose); the single-bone skin's
+					//inverse bind matrix cancels the bone's rest transform, so the part follows the bone rigidly.
+					//keeping rest-pose positions in the mesh means viewers that ignore skinning still get correct bounds
+					Matrix4x4 rootLocal = RigRootWorldToLocal() * nodeTransform.localToWorldMatrix;
+					node.Mesh = ExportRigidPartSkinnedMesh(partFilter.sharedMesh, partRenderer.sharedMaterials, rootLocal, boneIndex);
+					//the skin (via the bone) positions this mesh; neutralize the node's own transform so it isn't applied twice
+					node.Translation = Vector3.zero.ToGltfVector3Convert();
+					node.Rotation = Quaternion.identity.ToGltfQuaternionConvert();
+					node.Scale = Vector3.one.ToGltfVector3Raw();
+					_pendingRigidPartNodes.Add(node);
+					handledAsRigidPart = true;
+				}
+			}
+
+			if (!handledAsRigidPart && primitives.Length > 0)
 			{
 				node.Mesh = ExportMesh(nodeTransform.name, primitives);
 
@@ -762,6 +827,32 @@ namespace Cognitive3D.UnityGLTF
 					var filter = prim.GetComponent<MeshFilter>();
 					var renderer = prim.GetComponent<MeshRenderer>();
 					_primOwner[new PrimKey { Mesh = filter.sharedMesh, Materials = renderer.sharedMaterials }] = node.Mesh;
+				}
+			}
+
+			//export a SkinnedMeshRenderer on this node as a real glTF skin (deferred until all nodes exist)
+			if (!handledAsRigidPart && ExportSkinnedMeshes && node.Mesh == null)
+			{
+				var smr = nodeTransform.GetComponent<SkinnedMeshRenderer>();
+				if (smr != null && smr.enabled && smr.sharedMesh != null && smr.sharedMesh.vertexCount > 0
+					&& smr.sharedMesh.boneWeights.Length > 0 && smr.bones != null && smr.bones.Length > 0)
+				{
+					if (SkinJointOrder != null && SkinJointOrder.Length > 0 && Dynamic != null)
+					{
+						//the first skinned node carries the merged geometry of every skinned mesh in the dynamic;
+						//the other skinned nodes stay as plain (empty) nodes
+						if (!_combinedSkinExported)
+						{
+							_combinedSkinExported = true;
+							node.Mesh = ExportCombinedSkinnedMesh(nodeTransform.name);
+							if (node.Mesh != null) { _combinedSkinNode = node; }
+						}
+					}
+					else
+					{
+						node.Mesh = ExportSkinnedMesh(smr);
+						_pendingSkins.Add(new KeyValuePair<Node, SkinnedMeshRenderer>(node, smr));
+					}
 				}
 			}
 
@@ -780,11 +871,27 @@ namespace Cognitive3D.UnityGLTF
 					{ continue; }
 					if (!child.activeInHierarchy) continue;
 					if (child.GetComponent<Cognitive3D.CustomRenderExporter>()) { continue; }
-					node.Children.Add(ExportNode(child.transform));
+
+					//a rigid skinned part is hoisted to the scene root instead of nested under its bone,
+					//so the bone's transform isn't applied on top of the skin
+					bool hoist = ExportRigidRigAsSkin && IsRigidMeshPart(child.transform);
+					var childId = ExportNode(child.transform);
+					if (hoist) { _rigidPartRootNodes.Add(childId); }
+					else { node.Children.Add(childId); }
 				}
 			}
 
 			return id;
+		}
+
+		//true if this transform is a rigid rig mesh part (carries geometry and is bound to one of the rig bones)
+		private bool IsRigidMeshPart(Transform t)
+		{
+			if (!ExportRigidRigAsSkin || RigBones == null) { return false; }
+			var mf = t.GetComponent<MeshFilter>();
+			var mr = t.GetComponent<MeshRenderer>();
+			if (mf == null || mr == null || mf.sharedMesh == null) { return false; }
+			return FindNearestRigBoneIndex(t) >= 0;
 		}
 
 		private CameraId ExportCamera(Camera unityCamera)
@@ -1186,6 +1293,591 @@ namespace Cognitive3D.UnityGLTF
 				return true;
 			}
 			return false;
+		}
+
+		//exports a SkinnedMeshRenderer's sharedMesh (bind pose) with JOINTS_0/WEIGHTS_0 attributes.
+		//The skin object itself (joints/skeleton/inverseBindMatrices) is resolved later in ResolveSkins.
+		private MeshId ExportSkinnedMesh(SkinnedMeshRenderer smr)
+		{
+			var meshObj = smr.sharedMesh;
+			var materialsObj = smr.sharedMaterials;
+
+			var mesh = new GLTFMesh();
+			if (ExportNames) { mesh.Name = smr.gameObject.name; }
+
+			AccessorId aPosition = null, aNormal = null, aTangent = null, aTexcoord0 = null, aTexcoord1 = null;
+
+			aPosition = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(meshObj.vertices, SchemaExtensions.CoordinateSpaceConversionScale));
+
+			if (meshObj.normals.Length != 0)
+				aNormal = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(meshObj.normals, SchemaExtensions.CoordinateSpaceConversionScale));
+
+			if (meshObj.tangents.Length != 0)
+				aTangent = ExportAccessor(SchemaExtensions.ConvertVector4CoordinateSpaceAndCopy(meshObj.tangents, SchemaExtensions.TangentSpaceConversionScale));
+
+			if (meshObj.uv.Length != 0)
+				aTexcoord0 = ExportAccessor(SchemaExtensions.FlipTexCoordArrayVAndCopy(meshObj.uv));
+
+			if (meshObj.uv2.Length != 0)
+				aTexcoord1 = ExportAccessor(SchemaExtensions.FlipTexCoordArrayVAndCopy(meshObj.uv2));
+
+			//skinning attributes
+			var boneWeights = meshObj.boneWeights;
+			AccessorId aJoints = ExportJointsAccessor(boneWeights);
+			var weightVectors = new Vector4[boneWeights.Length];
+			for (int i = 0; i < boneWeights.Length; i++)
+			{
+				weightVectors[i] = new Vector4(boneWeights[i].weight0, boneWeights[i].weight1, boneWeights[i].weight2, boneWeights[i].weight3);
+			}
+			AccessorId aWeights = ExportAccessor(weightVectors);
+
+			MaterialId lastMaterialId = null;
+			var prims = new List<MeshPrimitive>(meshObj.subMeshCount);
+			for (var submesh = 0; submesh < meshObj.subMeshCount; submesh++)
+			{
+				var triangles = meshObj.GetTriangles(submesh);
+				if (triangles.Length == 0) { continue; } //empty submesh
+
+				var primitive = new MeshPrimitive();
+				primitive.Indices = ExportAccessor(SchemaExtensions.FlipFacesAndCopy(triangles), true);
+
+				primitive.Attributes = new Dictionary<string, AccessorId>();
+				primitive.Attributes.Add(SemanticProperties.POSITION, aPosition);
+				if (aNormal != null) primitive.Attributes.Add(SemanticProperties.NORMAL, aNormal);
+				if (aTangent != null) primitive.Attributes.Add(SemanticProperties.TANGENT, aTangent);
+				if (aTexcoord0 != null) primitive.Attributes.Add(SemanticProperties.TexCoord(0), aTexcoord0);
+				if (aTexcoord1 != null) primitive.Attributes.Add(SemanticProperties.TexCoord(1), aTexcoord1);
+				primitive.Attributes.Add("JOINTS_0", aJoints);
+				primitive.Attributes.Add("WEIGHTS_0", aWeights);
+
+				if (submesh < materialsObj.Length)
+				{
+					primitive.Material = ExportMaterial(materialsObj[submesh]);
+					lastMaterialId = primitive.Material;
+				}
+				else
+				{
+					primitive.Material = lastMaterialId;
+				}
+
+				prims.Add(primitive);
+			}
+			mesh.Primitives = prims;
+
+			var id = new MeshId
+			{
+				Id = _root.Meshes.Count,
+				Root = _root
+			};
+			_root.Meshes.Add(mesh);
+			return id;
+		}
+
+		//builds a glTF skin for each exported SkinnedMeshRenderer once all node ids are known.
+		//joint order matches SkinnedMeshRenderer.bones (which the boneWeights indices reference).
+		private void ResolveSkins()
+		{
+			//change-of-basis matrix into glTF coordinate space (same convention as SchemaExtensions.ToGltfMatrix4x4Convert)
+			Vector3 conv = SchemaExtensions.CoordinateSpaceConversionScale.ToUnityVector3Raw();
+			Matrix4x4 convert = Matrix4x4.Scale(conv);
+
+			ResolveCombinedSkin(convert);
+			if (_pendingSkins.Count == 0) { return; }
+
+			foreach (var pending in _pendingSkins)
+			{
+				var node = pending.Key;
+				var smr = pending.Value;
+				var bones = smr.bones;
+				if (bones == null || bones.Length == 0) { continue; }
+
+				var skin = new Skin();
+				if (ExportNames) { skin.Name = smr.gameObject.name + "_skin"; }
+				skin.Joints = new List<NodeId>(bones.Length);
+
+				bool allBonesExported = true;
+				for (int i = 0; i < bones.Length; i++)
+				{
+					NodeId boneNode;
+					if (bones[i] == null || !_exportedNodes.TryGetValue(bones[i], out boneNode))
+					{
+						allBonesExported = false;
+						break;
+					}
+					skin.Joints.Add(boneNode);
+				}
+				if (!allBonesExported)
+				{
+					Debug.LogWarning("GLTFSceneExporter: skinned mesh '" + smr.gameObject.name + "' references bones outside the exported hierarchy - skipping skin. Mesh exports without articulation.");
+					continue;
+				}
+
+				NodeId rootBoneNode;
+				if (smr.rootBone != null && _exportedNodes.TryGetValue(smr.rootBone, out rootBoneNode))
+				{
+					skin.Skeleton = rootBoneNode;
+				}
+
+				var bindposes = smr.sharedMesh.bindposes;
+				if (bindposes != null && bindposes.Length == bones.Length)
+				{
+					var ibm = new Matrix4x4[bindposes.Length];
+					for (int i = 0; i < bindposes.Length; i++)
+					{
+						ibm[i] = convert * bindposes[i] * convert;
+					}
+					skin.InverseBindMatrices = ExportAccessor(ibm);
+				}
+				else
+				{
+					Debug.LogWarning("GLTFSceneExporter: skinned mesh '" + smr.gameObject.name + "' bindpose count does not match bone count - exporting skin without inverse bind matrices.");
+				}
+
+				var skinId = new SkinId
+				{
+					Id = _root.Skins.Count,
+					Root = _root
+				};
+				_root.Skins.Add(skin);
+				node.Skin = skinId;
+			}
+			_pendingSkins.Clear();
+		}
+
+		//the skinned meshes that belong to this rigged dynamic (same filter as DynamicObject.GetBoneTransforms)
+		private List<SkinnedMeshRenderer> GetDynamicSkinnedMeshes()
+		{
+			var list = new List<SkinnedMeshRenderer>();
+			foreach (var s in Dynamic.GetComponentsInChildren<SkinnedMeshRenderer>())
+			{
+				if (s == null || !s.enabled || !s.gameObject.activeInHierarchy) { continue; }
+				if (s.sharedMesh == null || s.sharedMesh.vertexCount == 0 || s.sharedMesh.boneWeights.Length == 0) { continue; }
+				if (s.bones == null || s.bones.Length == 0) { continue; }
+				if (s.GetComponentInParent<Cognitive3D.DynamicObject>() != Dynamic) { continue; } //a nested dynamic exports its own skin
+				list.Add(s);
+			}
+			return list;
+		}
+
+		//merges every skinned mesh of the dynamic into one glTF mesh in the first mesh's bind space, with joint
+		//indices remapped to SkinJointOrder. One inverse bind matrix per joint (taken from the first mesh that uses it).
+		private MeshId ExportCombinedSkinnedMesh(string name)
+		{
+			var smrs = GetDynamicSkinnedMeshes();
+			if (smrs.Count == 0) { return null; }
+
+			var jointIndex = new Dictionary<Transform, int>(SkinJointOrder.Length);
+			for (int i = 0; i < SkinJointOrder.Length; i++)
+			{
+				if (SkinJointOrder[i] != null && !jointIndex.ContainsKey(SkinJointOrder[i])) { jointIndex[SkinJointOrder[i]] = i; }
+			}
+
+			//one bind matrix per joint
+			var bind = new Matrix4x4[SkinJointOrder.Length];
+			var hasBind = new bool[SkinJointOrder.Length];
+			foreach (var s in smrs)
+			{
+				var bp = s.sharedMesh.bindposes;
+				for (int i = 0; i < s.bones.Length && i < bp.Length; i++)
+				{
+					int j;
+					if (s.bones[i] != null && jointIndex.TryGetValue(s.bones[i], out j) && !hasBind[j]) { bind[j] = bp[i]; hasBind[j] = true; }
+				}
+			}
+			for (int j = 0; j < bind.Length; j++)
+			{
+				//joint not used by any mesh: bind it at its current pose relative to the first mesh
+				if (!hasBind[j] && SkinJointOrder[j] != null) { bind[j] = SkinJointOrder[j].worldToLocalMatrix * smrs[0].transform.localToWorldMatrix; }
+			}
+
+			bool allNormals = true, allTangents = true, anyUv = false;
+			foreach (var s in smrs)
+			{
+				if (s.sharedMesh.normals.Length == 0) { allNormals = false; }
+				if (s.sharedMesh.tangents.Length == 0) { allTangents = false; }
+				if (s.sharedMesh.uv.Length != 0) { anyUv = true; }
+			}
+
+			var positions = new List<Vector3>(); var normals = new List<Vector3>(); var tangents = new List<Vector4>();
+			var uvs = new List<Vector2>(); var weights = new List<BoneWeight>();
+			var submeshes = new List<KeyValuePair<int[], Material>>();
+			foreach (var s in smrs)
+			{
+				var m = s.sharedMesh; var bp = m.bindposes;
+				//this mesh's bind space -> the combined (first mesh's) bind space, via any bone it shares with the skin
+				Matrix4x4 toCombined = Matrix4x4.identity;
+				for (int i = 0; i < s.bones.Length && i < bp.Length; i++)
+				{
+					int j;
+					if (s.bones[i] != null && jointIndex.TryGetValue(s.bones[i], out j)) { toCombined = bind[j].inverse * bp[i]; break; }
+				}
+
+				int baseVertex = positions.Count;
+				var v = m.vertices; var n = m.normals; var t = m.tangents; var uv = m.uv; var bw = m.boneWeights;
+				for (int i = 0; i < v.Length; i++)
+				{
+					positions.Add(toCombined.MultiplyPoint3x4(v[i]));
+					if (allNormals) { normals.Add(toCombined.MultiplyVector(n[i]).normalized); }
+					if (allTangents)
+					{
+						var td = toCombined.MultiplyVector(new Vector3(t[i].x, t[i].y, t[i].z)).normalized;
+						tangents.Add(new Vector4(td.x, td.y, td.z, t[i].w));
+					}
+					if (anyUv) { uvs.Add(i < uv.Length ? uv[i] : Vector2.zero); }
+					weights.Add(RemapBoneWeight(bw[i], s.bones, jointIndex));
+				}
+
+				var mats = s.sharedMaterials;
+				Material last = null;
+				for (int sub = 0; sub < m.subMeshCount; sub++)
+				{
+					var tris = m.GetTriangles(sub);
+					if (sub < mats.Length) { last = mats[sub]; }
+					if (tris.Length == 0) { continue; }
+					for (int k = 0; k < tris.Length; k++) { tris[k] += baseVertex; }
+					submeshes.Add(new KeyValuePair<int[], Material>(tris, last));
+				}
+			}
+
+			var mesh = new GLTFMesh();
+			if (ExportNames) { mesh.Name = name; }
+			AccessorId aPosition = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(positions.ToArray(), SchemaExtensions.CoordinateSpaceConversionScale));
+			AccessorId aNormal = allNormals ? ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(normals.ToArray(), SchemaExtensions.CoordinateSpaceConversionScale)) : null;
+			AccessorId aTangent = allTangents ? ExportAccessor(SchemaExtensions.ConvertVector4CoordinateSpaceAndCopy(tangents.ToArray(), SchemaExtensions.TangentSpaceConversionScale)) : null;
+			AccessorId aTexcoord0 = anyUv ? ExportAccessor(SchemaExtensions.FlipTexCoordArrayVAndCopy(uvs.ToArray())) : null;
+			AccessorId aJoints = ExportJointsAccessor(weights.ToArray());
+			var weightVectors = new Vector4[weights.Count];
+			for (int i = 0; i < weights.Count; i++) { weightVectors[i] = new Vector4(weights[i].weight0, weights[i].weight1, weights[i].weight2, weights[i].weight3); }
+			AccessorId aWeights = ExportAccessor(weightVectors);
+
+			var prims = new List<MeshPrimitive>(submeshes.Count);
+			foreach (var sm in submeshes)
+			{
+				var primitive = new MeshPrimitive();
+				primitive.Indices = ExportAccessor(SchemaExtensions.FlipFacesAndCopy(sm.Key), true);
+				primitive.Attributes = new Dictionary<string, AccessorId>();
+				primitive.Attributes.Add(SemanticProperties.POSITION, aPosition);
+				if (aNormal != null) primitive.Attributes.Add(SemanticProperties.NORMAL, aNormal);
+				if (aTangent != null) primitive.Attributes.Add(SemanticProperties.TANGENT, aTangent);
+				if (aTexcoord0 != null) primitive.Attributes.Add(SemanticProperties.TexCoord(0), aTexcoord0);
+				primitive.Attributes.Add("JOINTS_0", aJoints);
+				primitive.Attributes.Add("WEIGHTS_0", aWeights);
+				if (sm.Value != null) { primitive.Material = ExportMaterial(sm.Value); }
+				prims.Add(primitive);
+			}
+			mesh.Primitives = prims;
+			_combinedSkinBindposes = bind;
+
+			var id = new MeshId { Id = _root.Meshes.Count, Root = _root };
+			_root.Meshes.Add(mesh);
+			return id;
+		}
+
+		//bone indices of one mesh -> indices into SkinJointOrder (weights of unknown bones are dropped and renormalized)
+		private static BoneWeight RemapBoneWeight(BoneWeight w, Transform[] bones, Dictionary<Transform, int> jointIndex)
+		{
+			int Map(int i, ref float weight)
+			{
+				int j;
+				if (i >= 0 && i < bones.Length && bones[i] != null && jointIndex.TryGetValue(bones[i], out j)) { return j; }
+				weight = 0f; return 0;
+			}
+			float w0 = w.weight0, w1 = w.weight1, w2 = w.weight2, w3 = w.weight3;
+			var r = new BoneWeight
+			{
+				boneIndex0 = Map(w.boneIndex0, ref w0), boneIndex1 = Map(w.boneIndex1, ref w1),
+				boneIndex2 = Map(w.boneIndex2, ref w2), boneIndex3 = Map(w.boneIndex3, ref w3)
+			};
+			float sum = w0 + w1 + w2 + w3;
+			if (sum > 1e-6f) { w0 /= sum; w1 /= sum; w2 /= sum; w3 /= sum; }
+			r.weight0 = w0; r.weight1 = w1; r.weight2 = w2; r.weight3 = w3;
+			return r;
+		}
+
+		private void ResolveCombinedSkin(Matrix4x4 convert)
+		{
+			if (_combinedSkinNode == null || _combinedSkinBindposes == null) { return; }
+			var skin = new Skin();
+			if (ExportNames) { skin.Name = (Dynamic != null ? Dynamic.gameObject.name : "rig") + "_skin"; }
+			skin.Joints = new List<NodeId>(SkinJointOrder.Length);
+			for (int i = 0; i < SkinJointOrder.Length; i++)
+			{
+				NodeId boneNode;
+				if (SkinJointOrder[i] == null || !_exportedNodes.TryGetValue(SkinJointOrder[i], out boneNode))
+				{
+					Debug.LogWarning("GLTFSceneExporter: rig joint '" + (SkinJointOrder[i] != null ? SkinJointOrder[i].name : "null") + "' is outside the exported hierarchy - exporting the merged mesh without a skin.");
+					_combinedSkinNode = null;
+					return;
+				}
+				skin.Joints.Add(boneNode);
+			}
+			skin.Skeleton = skin.Joints[0];
+			var ibm = new Matrix4x4[_combinedSkinBindposes.Length];
+			for (int i = 0; i < ibm.Length; i++) { ibm[i] = convert * _combinedSkinBindposes[i] * convert; }
+			skin.InverseBindMatrices = ExportAccessor(ibm);
+			var skinId = new SkinId { Id = _root.Skins.Count, Root = _root };
+			_root.Skins.Add(skin);
+			_combinedSkinNode.Skin = skinId;
+			_combinedSkinNode = null;
+		}
+
+		//VEC4 of UNSIGNED_SHORT bone indices, one per vertex (JOINTS_0)
+		private AccessorId ExportJointsAccessor(BoneWeight[] weights)
+		{
+			uint count = (uint)weights.Length;
+			if (count == 0)
+			{
+				throw new Exception("Accessors can not have a count of 0.");
+			}
+
+			var accessor = new Accessor();
+			accessor.ComponentType = GLTFComponentType.UnsignedShort;
+			accessor.Count = count;
+			accessor.Type = GLTFAccessorAttributeType.VEC4;
+
+			uint byteOffset = (uint)_bufferWriter.BaseStream.Position;
+			foreach (var w in weights)
+			{
+				_bufferWriter.Write((ushort)Mathf.Max(0, w.boneIndex0));
+				_bufferWriter.Write((ushort)Mathf.Max(0, w.boneIndex1));
+				_bufferWriter.Write((ushort)Mathf.Max(0, w.boneIndex2));
+				_bufferWriter.Write((ushort)Mathf.Max(0, w.boneIndex3));
+			}
+			uint byteLength = (uint)_bufferWriter.BaseStream.Position - byteOffset;
+
+			accessor.BufferView = ExportBufferView(byteOffset, byteLength);
+
+			var id = new AccessorId
+			{
+				Id = _root.Accessors.Count,
+				Root = _root
+			};
+			_root.Accessors.Add(accessor);
+			return id;
+		}
+
+		//MAT4 of FLOAT, column-major (inverseBindMatrices)
+		private AccessorId ExportAccessor(Matrix4x4[] arr)
+		{
+			uint count = (uint)arr.Length;
+			if (count == 0)
+			{
+				throw new Exception("Accessors can not have a count of 0.");
+			}
+
+			var accessor = new Accessor();
+			accessor.ComponentType = GLTFComponentType.Float;
+			accessor.Count = count;
+			accessor.Type = GLTFAccessorAttributeType.MAT4;
+
+			uint byteOffset = (uint)_bufferWriter.BaseStream.Position;
+			foreach (var m in arr)
+			{
+				for (int c = 0; c < 4; c++)
+				{
+					Vector4 col = m.GetColumn(c); //glTF matrices are column-major
+					_bufferWriter.Write(col.x);
+					_bufferWriter.Write(col.y);
+					_bufferWriter.Write(col.z);
+					_bufferWriter.Write(col.w);
+				}
+			}
+			uint byteLength = (uint)_bufferWriter.BaseStream.Position - byteOffset;
+
+			accessor.BufferView = ExportBufferView(byteOffset, byteLength);
+
+			var id = new AccessorId
+			{
+				Id = _root.Accessors.Count,
+				Root = _root
+			};
+			_root.Accessors.Add(accessor);
+			return id;
+		}
+
+		//nearest ancestor transform that is one of the rig's bones; -1 if none
+		private int FindNearestRigBoneIndex(Transform t)
+		{
+			if (_rigBoneIndex == null)
+			{
+				_rigBoneIndex = new Dictionary<Transform, int>();
+				if (RigBones != null)
+				{
+					for (int i = 0; i < RigBones.Length; i++)
+					{
+						if (RigBones[i] != null && !_rigBoneIndex.ContainsKey(RigBones[i]))
+						{
+							_rigBoneIndex.Add(RigBones[i], i);
+						}
+					}
+				}
+			}
+
+			Transform p = t.parent;
+			while (p != null)
+			{
+				int idx;
+				if (_rigBoneIndex.TryGetValue(p, out idx)) { return idx; }
+				p = p.parent;
+			}
+			return -1;
+		}
+
+		//world-to-local of the glTF root (the dynamic), so rigid parts and bind matrices share one rest-pose space
+		private Matrix4x4 RigRootWorldToLocal()
+		{
+			return Dynamic != null ? Dynamic.transform.worldToLocalMatrix : Matrix4x4.identity;
+		}
+
+		//exports a rigid mesh part as a single-bone skinned mesh. Vertices are baked into the dynamic's root space
+		//(rest pose); the shared rigid skin's inverse-bind matrices map them into bone space for skinning.
+		private MeshId ExportRigidPartSkinnedMesh(Mesh meshObj, Material[] materialsObj, Matrix4x4 rootLocal, int boneIndex)
+		{
+			var mesh = new GLTFMesh();
+			if (ExportNames) { mesh.Name = meshObj.name; }
+
+			var srcVerts = meshObj.vertices;
+			var bakedVerts = new Vector3[srcVerts.Length];
+			for (int i = 0; i < srcVerts.Length; i++) { bakedVerts[i] = rootLocal.MultiplyPoint3x4(srcVerts[i]); }
+			AccessorId aPosition = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(bakedVerts, SchemaExtensions.CoordinateSpaceConversionScale));
+
+			AccessorId aNormal = null;
+			var srcNormals = meshObj.normals;
+			if (srcNormals.Length != 0)
+			{
+				var bakedNormals = new Vector3[srcNormals.Length];
+				for (int i = 0; i < srcNormals.Length; i++) { bakedNormals[i] = rootLocal.MultiplyVector(srcNormals[i]).normalized; }
+				aNormal = ExportAccessor(SchemaExtensions.ConvertVector3CoordinateSpaceAndCopy(bakedNormals, SchemaExtensions.CoordinateSpaceConversionScale));
+			}
+
+			AccessorId aTexcoord0 = null, aTexcoord1 = null;
+			if (meshObj.uv.Length != 0) { aTexcoord0 = ExportAccessor(SchemaExtensions.FlipTexCoordArrayVAndCopy(meshObj.uv)); }
+			if (meshObj.uv2.Length != 0) { aTexcoord1 = ExportAccessor(SchemaExtensions.FlipTexCoordArrayVAndCopy(meshObj.uv2)); }
+
+			//single-bone skin: every vertex weighted 1.0 to boneIndex
+			int vcount = bakedVerts.Length;
+			AccessorId aJoints = ExportRigidJointsAccessor(vcount, boneIndex);
+			var weightVectors = new Vector4[vcount];
+			for (int i = 0; i < vcount; i++) { weightVectors[i] = new Vector4(1f, 0f, 0f, 0f); }
+			AccessorId aWeights = ExportAccessor(weightVectors);
+
+			MaterialId lastMaterialId = null;
+			var prims = new List<MeshPrimitive>(meshObj.subMeshCount);
+			for (var submesh = 0; submesh < meshObj.subMeshCount; submesh++)
+			{
+				var triangles = meshObj.GetTriangles(submesh);
+				if (triangles.Length == 0) { continue; }
+
+				var primitive = new MeshPrimitive();
+				primitive.Indices = ExportAccessor(SchemaExtensions.FlipFacesAndCopy(triangles), true);
+				primitive.Attributes = new Dictionary<string, AccessorId>();
+				primitive.Attributes.Add(SemanticProperties.POSITION, aPosition);
+				if (aNormal != null) primitive.Attributes.Add(SemanticProperties.NORMAL, aNormal);
+				if (aTexcoord0 != null) primitive.Attributes.Add(SemanticProperties.TexCoord(0), aTexcoord0);
+				if (aTexcoord1 != null) primitive.Attributes.Add(SemanticProperties.TexCoord(1), aTexcoord1);
+				primitive.Attributes.Add("JOINTS_0", aJoints);
+				primitive.Attributes.Add("WEIGHTS_0", aWeights);
+
+				if (submesh < materialsObj.Length)
+				{
+					primitive.Material = ExportMaterial(materialsObj[submesh]);
+					lastMaterialId = primitive.Material;
+				}
+				else
+				{
+					primitive.Material = lastMaterialId;
+				}
+				prims.Add(primitive);
+			}
+			mesh.Primitives = prims;
+
+			var id = new MeshId
+			{
+				Id = _root.Meshes.Count,
+				Root = _root
+			};
+			_root.Meshes.Add(mesh);
+			return id;
+		}
+
+		//VEC4 UNSIGNED_SHORT, every vertex = (boneIndex, 0, 0, 0)
+		private AccessorId ExportRigidJointsAccessor(int count, int boneIndex)
+		{
+			if (count == 0)
+			{
+				throw new Exception("Accessors can not have a count of 0.");
+			}
+
+			var accessor = new Accessor();
+			accessor.ComponentType = GLTFComponentType.UnsignedShort;
+			accessor.Count = (uint)count;
+			accessor.Type = GLTFAccessorAttributeType.VEC4;
+
+			uint byteOffset = (uint)_bufferWriter.BaseStream.Position;
+			ushort b = (ushort)Mathf.Max(0, boneIndex);
+			for (int i = 0; i < count; i++)
+			{
+				_bufferWriter.Write(b);
+				_bufferWriter.Write((ushort)0);
+				_bufferWriter.Write((ushort)0);
+				_bufferWriter.Write((ushort)0);
+			}
+			uint byteLength = (uint)_bufferWriter.BaseStream.Position - byteOffset;
+
+			accessor.BufferView = ExportBufferView(byteOffset, byteLength);
+
+			var id = new AccessorId
+			{
+				Id = _root.Accessors.Count,
+				Root = _root
+			};
+			_root.Accessors.Add(accessor);
+			return id;
+		}
+
+		//builds the single shared skin for a rigid rig once all nodes exist. Joints = the rig bones,
+		//inverse-bind matrices = inverse of each bone's rest transform in root space (parts are baked into root space),
+		//and every rigid part references it.
+		private void ResolveRigidSkin()
+		{
+			if (!ExportRigidRigAsSkin || _pendingRigidPartNodes.Count == 0 || RigBones == null || RigBones.Length == 0)
+			{
+				return;
+			}
+
+			//change-of-basis matrix into glTF coordinate space (same convention as ResolveSkins)
+			Matrix4x4 convert = Matrix4x4.Scale(SchemaExtensions.CoordinateSpaceConversionScale.ToUnityVector3Raw());
+			Matrix4x4 rootWorldToLocal = RigRootWorldToLocal();
+
+			var skin = new Skin();
+			if (ExportNames) { skin.Name = "RigSkin"; }
+			skin.Joints = new List<NodeId>(RigBones.Length);
+			var ibm = new Matrix4x4[RigBones.Length];
+			for (int i = 0; i < RigBones.Length; i++)
+			{
+				NodeId nid;
+				if (RigBones[i] == null || !_exportedNodes.TryGetValue(RigBones[i], out nid))
+				{
+					string boneName = RigBones[i] != null ? RigBones[i].name : "(null)";
+					Debug.LogWarning("GLTFSceneExporter: rig bone '" + boneName + "' was not exported - skipping rigid skin. Parts export unbound.", RigBones[i]);
+					return;
+				}
+				skin.Joints.Add(nid);
+				ibm[i] = convert * (rootWorldToLocal * RigBones[i].localToWorldMatrix).inverse * convert;
+			}
+
+			NodeId rootId;
+			if (_exportedNodes.TryGetValue(RigBones[0], out rootId)) { skin.Skeleton = rootId; }
+			skin.InverseBindMatrices = ExportAccessor(ibm);
+
+			var skinId = new SkinId
+			{
+				Id = _root.Skins.Count,
+				Root = _root
+			};
+			_root.Skins.Add(skin);
+
+			foreach (var n in _pendingRigidPartNodes) { n.Skin = skinId; }
 		}
 
 		private MaterialId ExportMaterial(Material materialObj)

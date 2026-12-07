@@ -272,6 +272,10 @@ namespace Cognitive3D
 #endif
             deleteCustomRenders = new List<GameObject>();
 
+            //if this dynamic is a rig (TrackSkeleton), don't bake its skinned meshes to static -
+            //the GLTF exporter will export them with a real skin (skeleton + joints) instead.
+            bool exportSkinnedRig = rootDynamic != null && rootDynamic.TrackSkeleton;
+
             if (rootDynamic != null)
             {
                 SkinnedMeshes = rootDynamic.GetComponentsInChildren<SkinnedMeshRenderer>();
@@ -376,6 +380,11 @@ namespace Cognitive3D
                     continue;
                 }
                 if (skinnedMeshRenderer.sharedMesh == null)
+                {
+                    continue;
+                }
+                //skip baking this rig's own skinned meshes so the exporter can emit a real skin
+                if (exportSkinnedRig && skinnedMeshRenderer.GetComponentInParent<DynamicObject>() == rootDynamic)
                 {
                     continue;
                 }
@@ -1823,6 +1832,24 @@ namespace Cognitive3D
                 {
                     var exporter = new UnityGLTF.GLTFSceneExporter(new Transform[] { temporaryDynamic.transform }, temporaryDynamic);
                     exporter.SetNonStandardOverrides(temp);
+                    //rigged dynamics export a real glTF skeleton.
+                    // - skinned rig (has SkinnedMeshRenderer): export the skin from its bone weights.
+                    // - rigid rig (bone-parented MeshRenderers, no SkinnedMeshRenderer): bind each part to its bone.
+                    if (temporaryDynamic.TrackSkeleton)
+                    {
+                        bool hasSkinnedMesh = temporaryDynamic.GetComponentInChildren<SkinnedMeshRenderer>() != null;
+                        if (hasSkinnedMesh)
+                        {
+                            exporter.ExportSkinnedMeshes = true;
+                            //one skin for all of the dynamic's skinned meshes, joints in rig-stream order
+                            exporter.SkinJointOrder = temporaryDynamic.GetBoneTransforms();
+                        }
+                        else
+                        {
+                            exporter.ExportRigidRigAsSkin = true;
+                            exporter.RigBones = temporaryDynamic.GetBoneTransforms();
+                        }
+                    }
                     exporter.SaveGLTFandBin(path + temporaryDynamic.MeshName + Path.DirectorySeparatorChar, temporaryDynamic.MeshName, customTextureExports);
                 }
                 catch (Exception e)
