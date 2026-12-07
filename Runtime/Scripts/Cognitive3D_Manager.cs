@@ -356,6 +356,7 @@ namespace Cognitive3D
             }
             SetSessionPropertyIfEmpty("c3d.app.inEditor", Application.isEditor);
             SetSessionProperty("c3d.version", SDK_VERSION);
+            SetSessionProperty("c3d.multiplayer.framework", MultiplayerUtil.GetActiveFrameworkName());
 #region XRPF_PROPERTIES
 #if XRPF
             if (XRPF.PrivacyFramework.Agreement.IsAgreementComplete)
