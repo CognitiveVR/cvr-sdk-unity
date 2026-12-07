@@ -78,6 +78,21 @@ namespace Cognitive3D
             p.BoundarySnapshotCount = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent("Boundary Snapshot Batch Size", "The number of boundary points to record before automatically sending a web request to the dashboard"), p.BoundarySnapshotCount), 1, 1000);
 
             EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Skeleton / Pose Stream", EditorStyles.boldLabel);
+            p.PoseBufferAutoFps = EditorGUILayout.Toggle(new GUIContent("Auto Buffer Frame Rate", "Size each tracked object's pose sample buffer from the device's display refresh rate automatically.\nTurn off to set a fixed frame rate below."), p.PoseBufferAutoFps);
+            EditorGUI.BeginDisabledGroup(p.PoseBufferAutoFps);
+            if (p.PoseBufferAutoFps)
+            {
+                // auto: show the resolved value read-only (the device refresh rate, or 120 in the Editor without XR)
+                EditorGUILayout.IntField(new GUIContent("Buffer Target Frame Rate", "Frame rate used to size the pose sample buffer (with a 1.5x headroom).\nWhile Auto is on this follows the device refresh rate; the Editor shows the 120 fallback."), Cognitive3D_Preferences.ResolvePoseBufferFps());
+            }
+            else
+            {
+                p.PoseBufferTargetFps = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent("Buffer Target Frame Rate", "Frame rate used to size the pose sample buffer (with a 1.5x headroom).\nSet at or above your real frame rate so blocks aren't cut short at high frame rates; lower values use less memory."), p.PoseBufferTargetFps), 30, 1000);
+            }
+            EditorGUI.EndDisabledGroup();
+
+            EditorGUILayout.Space();
             EditorGUILayout.LabelField("Local Data Cache", EditorStyles.boldLabel);
             //local storage
             GUILayout.BeginHorizontal();

@@ -96,6 +96,26 @@ namespace Cognitive3D
 
         public int AutomaticSendTimer = 10;
 
+        //Skeleton/pose stream: each tracked object's pose sample buffer is sized from a target frame rate
+        //(target fps x block interval x 1.5 headroom). Auto uses the device display refresh rate; otherwise fixed.
+        public bool PoseBufferAutoFps = true;
+        public int PoseBufferTargetFps = 120;
+
+        /// <summary>
+        /// Frame rate used to size the pose sample buffer: the device display refresh rate when auto is on,
+        /// otherwise the fixed <see cref="PoseBufferTargetFps"/>. Falls back to 120 when no refresh rate is
+        /// available (e.g. in the Editor without an active XR device).
+        /// </summary>
+        public static int ResolvePoseBufferFps()
+        {
+            var p = Instance;
+            if (p != null && !p.PoseBufferAutoFps) { return Mathf.Max(1, p.PoseBufferTargetFps); }
+#pragma warning disable 0618 // XRDevice.refreshRate is deprecated but is the simplest cross-version source
+            float refreshRate = UnityEngine.XR.XRDevice.refreshRate;
+#pragma warning restore 0618
+            return refreshRate > 1f ? Mathf.RoundToInt(refreshRate) : 120;
+        }
+
         //defualt 100MB cache size
         public long LocalDataCacheSize = 1024 * 1024 * 100;
         public bool LocalStorage = true;
