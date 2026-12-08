@@ -925,6 +925,7 @@ namespace Cognitive3D
             if (string.IsNullOrEmpty(TrackingSceneId)) { return; }
             DynamicManager.SendData(true);
             CoreInterface.Flush(true);
+            DynamicManager.FlushPoseStreams();
         }
 
         public delegate void onSessionBegin();

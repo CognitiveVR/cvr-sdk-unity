@@ -42,10 +42,12 @@ namespace Cognitive3D
             if (Cognitive3D_Manager.IsInitialized) { dynamicObject.RigBuildAndManifest(); }
         }
 
-        //flush each rig's last partial pose block when the session ends (otherwise the final, sub-interval
-        //block is never sent, so the backend only ever sees full-size blocks). Two parts, per spec rule 5:
-        //send the already-encoded queue first so it doesn't wait behind closing + encoding the open blocks.
-        static void FlushPoseStreams()
+        //flush each rig's last partial pose block on any "send everything now" point - session end, pause,
+        //app backgrounded/quit and headset unmounted (all route through Cognitive3D_Manager.FlushData), plus the
+        //OnPreSessionEnd hook. Otherwise the final sub-interval block is never sent and pose data is lost when a
+        //Quest app is suspended. Two parts, per spec rule 5: send the already-encoded queue first so it doesn't
+        //wait behind closing + encoding the open blocks.
+        internal static void FlushPoseStreams()
         {
             PoseUploadManager.FlushAll(); //(1) send the queue as it is now
 
