@@ -1181,9 +1181,8 @@ namespace Cognitive3D
             {
                 if (!array[index].active) continue;
 
-                //rigged objects and synced followers don't self-record transform snapshots here (the rig stream /
-                //their master carries the transform). Still fall through when being removed, for clean teardown.
-                if (array[index].SkipTransformRecording && !array[index].remove) { continue; }
+                //rigged objects don't self-record transform snapshots here (the rig stream carries the transform)
+                if (array[index].SkipTransformRecording && array[index].hasEnabled && !array[index].remove) { continue; }
 
                 if (array[index].UseFrameInterval)
                 {

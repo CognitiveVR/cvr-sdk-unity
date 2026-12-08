@@ -312,7 +312,13 @@ namespace Cognitive3D
             hasInitialized = true;
 
             //now that the dynamic id exists, register the rig so the DynamicManager drives its skeleton recording
-            if (TrackSkeleton) { DynamicManager.RegisterRig(this); }
+            if (TrackSkeleton)
+            {
+                //OnDisable marked the pose stream hidden (DisableAndFlush). Mark it visible again before the rig
+                //re-baselines, so the next keyframe re-states enabled=true instead of carrying the old false forward.
+                if (poseRecorder != null) { poseRecorder.SetEnabled(true); }
+                DynamicManager.RegisterRig(this);
+            }
         }
 
         //used by controller input tracker component to get the controller display type after initialize tries to identify it or fall back
