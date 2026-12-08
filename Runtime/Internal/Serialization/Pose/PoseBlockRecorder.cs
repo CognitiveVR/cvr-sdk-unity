@@ -56,18 +56,23 @@ namespace Cognitive3D.Serialization
         /// <summary>Returns a snapshot buffer to the pool after the worker has finished with it (main thread).</summary>
         internal void ReturnBuffer(PoseSampleBuffer buffer) { bufferPool.Push(buffer); }
 
+        // Max encoded-body bytes per block. Sized so the compressed block (4-byte prefix + zstd/gzip body) can
+        // never exceed the ingest gateway's per-block stored limit of 983,616 bytes (960 KiB) - even for
+        // incompressible data - so a block is never rejected and never needs splitting (spec rule 1). 960 KB
+        // leaves headroom for the codec's worst-case expansion (~0.4%) and the prefix.
+        const long MaxEncoderBodyBytes = 960_000;
+
         // Buffer capacity (= samples per block before an early close). One interval at a generous frame rate
-        // (with headroom), capped by two limits: the 8 MiB decoder body cap, and a ~2 MB dense-buffer cap so a
-        // block closes at the interval OR 2 MB of dense samples - whichever first - which also bounds the
-        // per-rig RAM. A dense sample is jointCount x 10 floats x 4 bytes.
+        // (with headroom), capped by the body limit above (which also bounds per-rig RAM to < 1 MB, since a
+        // dense sample is jointCount x 10 floats x 4 bytes). In VR the interval closes a block long before the
+        // body cap, so the cap only bites synthetic extreme sample rates.
         static int ComputeCapacity(int jointCount, long intervalUs)
         {
-            int channelSum = 7 + Math.Max(0, jointCount - 1) * 10;
-            int perSample = 12 + 4 * channelSum;
-            long maxN = Math.Max(1, (8L * 1024 * 1024 - 28 - jointCount - 4) / perSample);
-            long denseCap = (2L * 1024 * 1024) / Math.Max(1, jointCount * PoseSampleBuffer.FloatsPerJoint * 4);
+            int channelSum = 7 + Math.Max(0, jointCount - 1) * 10;             // total group channels: root p+r (7), others p+r+s (10)
+            int perSample = 12 + 4 * channelSum;                              // worst-case body bytes/sample: 4 time + 8 event + 4 x channels
+            long maxN = Math.Max(1, (MaxEncoderBodyBytes - 28 - jointCount - 4) / perSample);
             long est = (long)Math.Ceiling(intervalUs / 1e6 * Cognitive3D_Preferences.ResolvePoseBufferFps() * 1.5); // target fps (device refresh rate or configured) x 1.5 headroom
-            return (int)Math.Min(Math.Min(maxN, denseCap), Math.Max(2, est));
+            return (int)Math.Min(maxN, Math.Max(2, est));
         }
 
         /// <summary>Samples the rig this frame. rigJoints[0] is the root (world); 1..J-1 are local.</summary>
