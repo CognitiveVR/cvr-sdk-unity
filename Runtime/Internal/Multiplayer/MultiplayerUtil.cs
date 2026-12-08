@@ -54,6 +54,24 @@ namespace Cognitive3D
         }
 
         /// <summary>
+        /// Name of the multiplayer framework this build targets, reported as the c3d.multiplayer.framework session property
+        /// </summary>
+        internal static string GetActiveFrameworkName()
+        {
+#if C3D_PHOTON_FUSION && FUSION2
+            return "PhotonFusion";
+#elif C3D_PHOTON_PUN_2 && PUN_2_0_OR_NEWER
+            return "PhotonPun2";
+#elif C3D_UNITY_NETCODE && COGNITIVE3D_INCLUDE_UNITY_NETCODE
+            return "Netcode";
+#elif C3D_NORMCORE && COGNITIVE3D_INCLUDE_NORMCORE
+            return "Normcore";
+#else
+            return "None";
+#endif
+        }
+
+        /// <summary>
         /// Checks if a NetworkObject is valid and invokes the OnNetworkObjectValid event if it is.
         /// </summary>
         internal static void NotifyNetworkObjectValid(GameObject obj)
