@@ -249,5 +249,19 @@ namespace Cognitive3D.Tests
             Assert.AreEqual("mediaProjection", service.GetAttribute("foregroundServiceType", "http://schemas.android.com/apk/res/android"));
             Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("service").Count);
         }
+
+        [Test]
+        public void ManifestEntriesAreRemovedWhenTheFeatureIsOff()
+        {
+            var manifest = new XmlDocument();
+            manifest.LoadXml("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"><uses-permission android:name=\"android.permission.INTERNET\" /><application><activity android:name=\"Main\" /></application></manifest>");
+
+            HeadsetViewManifest.AddEntries(manifest);
+            HeadsetViewManifest.RemoveEntries(manifest);
+
+            Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("uses-permission").Count);
+            Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("activity").Count);
+            Assert.AreEqual(0, manifest.DocumentElement.GetElementsByTagName("service").Count);
+        }
     }
 }

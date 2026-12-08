@@ -22,13 +22,37 @@ namespace Cognitive3D
 
         public void OnPostGenerateGradleAndroidProject(string path)
         {
-            if (!Cognitive3D_Preferences.Instance.RecordHeadsetView) { return; }
-
+            // Unity can reuse the generated manifest across builds, so entries from an earlier build are removed when the feature is off
             string manifestPath = path + "/src/main/AndroidManifest.xml";
             var manifest = new XmlDocument();
             manifest.Load(manifestPath);
-            AddEntries(manifest);
+            if (Cognitive3D_Preferences.Instance.RecordHeadsetView)
+            {
+                AddEntries(manifest);
+            }
+            else
+            {
+                RemoveEntries(manifest);
+            }
             manifest.Save(manifestPath);
+        }
+
+        public static void RemoveEntries(XmlDocument manifest)
+        {
+            XmlElement root = manifest.DocumentElement;
+            foreach (string permission in Permissions)
+            {
+                Remove(FindByName(root, "uses-permission", permission));
+            }
+            XmlElement application = root["application"];
+            if (application == null) { return; }
+            Remove(FindByName(application, "activity", ConsentActivity));
+            Remove(FindByName(application, "service", CaptureService));
+        }
+
+        static void Remove(XmlElement element)
+        {
+            if (element != null) { element.ParentNode.RemoveChild(element); }
         }
 
         public static void AddEntries(XmlDocument manifest)
