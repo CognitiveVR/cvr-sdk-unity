@@ -1,0 +1,253 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Xml;
+using NUnit.Framework;
+using UnityEngine;
+using Cognitive3D.Components;
+
+namespace Cognitive3D.Tests
+{
+    public class HeadsetViewRecorderTests
+    {
+        class FakePlugin : IHeadsetViewPlugin
+        {
+            public readonly List<string> Calls = new List<string>();
+            public readonly List<float[]> PoseBatches = new List<float[]>();
+            public bool StartResult = true;
+            public bool Capturing;
+            public string Refusal = string.Empty;
+            public string LastError = string.Empty;
+            public string ReportValue = "4,3,1,0,1,12";
+
+            public void Configure(string baseUrl, string applicationKey, string sdkVersion) { Calls.Add("configure " + baseUrl + " " + applicationKey); }
+            public void SetCameraId(string id) { Calls.Add("camera " + id); }
+            public void SetEnabled(bool on) { Calls.Add("enabled " + on); }
+            public void BeginSession(string id, string deviceId, string sceneId, int sceneVersion, long startMilliseconds) { Calls.Add("begin " + id); }
+            public void EndSession(string id, long endMilliseconds) { Calls.Add("end " + id); }
+            public void AddPoses(long[] times, float[] poses, int count)
+            {
+                Calls.Add("poses " + count);
+                PoseBatches.Add(poses.Take(count * HeadsetViewRecorder.PoseFloats).ToArray());
+            }
+            public bool StartCapture(int width, int height) { Calls.Add("start " + width + "x" + height); return StartResult; }
+            public void StopCapture() { Calls.Add("stop"); Capturing = false; }
+            public bool IsCapturing() { return Capturing; }
+            public string GetRefusalReason() { return Refusal; }
+            public string GetLastError() { return LastError; }
+            public string Report(string sessionId) { Calls.Add("report " + sessionId); return ReportValue; }
+        }
+
+        GameObject host;
+        HeadsetViewRecorder recorder;
+        FakePlugin plugin;
+        bool originalPreference;
+        System.Func<IHeadsetViewPlugin> originalCreatePlugin;
+        System.Action<string, Dictionary<string, object>> originalSendEvent;
+        List<KeyValuePair<string, Dictionary<string, object>>> events;
+        GameObject hmd;
+
+        [SetUp]
+        public void SetUp()
+        {
+            originalPreference = Cognitive3D_Preferences.Instance.RecordHeadsetView;
+            originalCreatePlugin = HeadsetViewRecorder.CreatePlugin;
+            originalSendEvent = HeadsetViewRecorder.SendEvent;
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = true;
+            plugin = new FakePlugin();
+            events = new List<KeyValuePair<string, Dictionary<string, object>>>();
+            HeadsetViewRecorder.CreatePlugin = () => plugin;
+            HeadsetViewRecorder.SendEvent = (name, properties) => events.Add(new KeyValuePair<string, Dictionary<string, object>>(name, properties));
+
+            host = new GameObject("HeadsetViewRecorderTests");
+            recorder = host.AddComponent<HeadsetViewRecorder>();
+            hmd = new GameObject("hmd");
+            hmd.transform.SetPositionAndRotation(new Vector3(1f, 2f, 3f), Quaternion.identity);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            recorder.End();
+            Object.DestroyImmediate(host);
+            Object.DestroyImmediate(hmd);
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = originalPreference;
+            HeadsetViewRecorder.CreatePlugin = originalCreatePlugin;
+            HeadsetViewRecorder.SendEvent = originalSendEvent;
+        }
+
+        [Test]
+        public void PreferenceOffDoesNothing()
+        {
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = false;
+            recorder.Begin();
+
+            Assert.IsEmpty(plugin.Calls);
+            Assert.IsFalse(recorder.IsActive);
+            Assert.AreEqual(false, recorder.EnabledPropertyValue);
+        }
+
+        [Test]
+        public void BeginConfiguresThenStartsCaptureAtAnEvenSize()
+        {
+            recorder.captureWidth = 1281;
+            recorder.captureHeight = 721;
+            recorder.Begin();
+
+            Assert.AreEqual(5, plugin.Calls.Count);
+            StringAssert.StartsWith("configure ", plugin.Calls[0]);
+            Assert.AreEqual("camera headset_view", plugin.Calls[1]);
+            Assert.AreEqual("enabled True", plugin.Calls[2]);
+            StringAssert.StartsWith("begin ", plugin.Calls[3]);
+            Assert.AreEqual("start 1280x720", plugin.Calls[4]);
+            Assert.IsTrue(recorder.IsActive);
+        }
+
+        [Test]
+        public void ApplicationKeyIsSentWithoutItsScheme()
+        {
+            Assert.AreEqual("abc", HeadsetViewRecorder.RawApplicationKey("APIKEY:DATA abc"));
+            Assert.AreEqual("abc", HeadsetViewRecorder.RawApplicationKey("abc"));
+            Assert.AreEqual(string.Empty, HeadsetViewRecorder.RawApplicationKey(null));
+        }
+
+        [Test]
+        public void EvenRoundsDownAndKeepsAMinimum()
+        {
+            Assert.AreEqual(720, HeadsetViewRecorder.Even(720));
+            Assert.AreEqual(720, HeadsetViewRecorder.Even(721));
+            Assert.AreEqual(2, HeadsetViewRecorder.Even(1));
+            Assert.AreEqual(2, HeadsetViewRecorder.Even(-5));
+        }
+
+        [Test]
+        public void RefusedCaptureSetsThePropertyFalse()
+        {
+            plugin.StartResult = false;
+            plugin.Refusal = "manifest_missing";
+            recorder.Begin();
+
+            Assert.AreEqual(false, recorder.EnabledPropertyValue);
+        }
+
+        [Test]
+        public void PropertyTurnsTrueOnceCaptureRuns()
+        {
+            recorder.Begin();
+            Assert.AreEqual(false, recorder.EnabledPropertyValue);
+
+            plugin.Capturing = true;
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+
+            Assert.AreEqual(true, recorder.EnabledPropertyValue);
+        }
+
+        [Test]
+        public void PosesAreSentInBatchesOfSevenFloats()
+        {
+            recorder.Begin();
+            recorder.Tick(0.01f, hmd.transform);
+            recorder.Tick(0.01f, hmd.transform);
+            Assert.IsEmpty(plugin.PoseBatches);
+
+            recorder.Tick(HeadsetViewRecorder.PoseFlushSeconds, hmd.transform);
+
+            Assert.AreEqual(1, plugin.PoseBatches.Count);
+            Assert.AreEqual(3 * HeadsetViewRecorder.PoseFloats, plugin.PoseBatches[0].Length);
+            CollectionAssert.AreEqual(new[] { 1f, 2f, 3f, 0f, 0f, 0f, 1f }, plugin.PoseBatches[0].Take(7).ToArray());
+        }
+
+        [Test]
+        public void AFullBatchIsSentBeforeTheFlushInterval()
+        {
+            recorder.Begin();
+            for (int i = 0; i < HeadsetViewRecorder.PoseBatchSize; i++)
+            {
+                recorder.Tick(0f, hmd.transform);
+            }
+
+            Assert.AreEqual(1, plugin.PoseBatches.Count);
+            Assert.AreEqual(HeadsetViewRecorder.PoseBatchSize * HeadsetViewRecorder.PoseFloats, plugin.PoseBatches[0].Length);
+        }
+
+        [Test]
+        public void PauseForTheConsentPromptKeepsTheRequest()
+        {
+            recorder.Begin();
+            plugin.Refusal = "consent_pending";
+            plugin.Calls.Clear();
+
+            recorder.Pause(true);
+            recorder.Pause(false);
+
+            Assert.IsEmpty(plugin.Calls);
+        }
+
+        [Test]
+        public void RealPauseStopsAndResumeAsksAgain()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            plugin.Calls.Clear();
+
+            recorder.Pause(true);
+            recorder.Pause(false);
+
+            CollectionAssert.AreEqual(new[] { "stop", "start 1280x720" }, plugin.Calls);
+        }
+
+        [Test]
+        public void EndSendsPosesEndsStopsThenReports()
+        {
+            recorder.Begin();
+            string session = plugin.Calls[3].Substring("begin ".Length);
+            recorder.Tick(0.01f, hmd.transform);
+            plugin.Calls.Clear();
+
+            recorder.End();
+
+            CollectionAssert.AreEqual(new[] { "poses 1", "end " + session, "stop", "report " + session }, plugin.Calls);
+            Assert.AreEqual(1, events.Count);
+            Assert.AreEqual("c3d.headset_view.report", events[0].Key);
+            Assert.AreEqual(4, events[0].Value["chunks_made"]);
+            Assert.AreEqual(12, events[0].Value["frames_outside_session"]);
+            Assert.IsFalse(recorder.IsActive);
+        }
+
+        [Test]
+        public void EndTwiceReportsOnce()
+        {
+            recorder.Begin();
+            recorder.End();
+            recorder.End();
+
+            Assert.AreEqual(1, events.Count);
+        }
+
+        [Test]
+        public void ReportKeepsAMalformedValueAsText()
+        {
+            var properties = HeadsetViewRecorder.ReportProperties("4,x", "consent_denied", new string('e', 300));
+
+            Assert.AreEqual("4,x", properties["report"]);
+            Assert.AreEqual("consent_denied", properties["refusal_reason"]);
+            Assert.AreEqual(256, ((string)properties["last_error"]).Length);
+            Assert.IsFalse(properties.ContainsKey("chunks_made"));
+        }
+
+        [Test]
+        public void ManifestEntriesAreAddedOnce()
+        {
+            var manifest = new XmlDocument();
+            manifest.LoadXml("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"><application /></manifest>");
+
+            HeadsetViewManifest.AddEntries(manifest);
+            HeadsetViewManifest.AddEntries(manifest);
+
+            Assert.AreEqual(2, manifest.DocumentElement.GetElementsByTagName("uses-permission").Count);
+            Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("activity").Count);
+            var service = (XmlElement)manifest.DocumentElement.GetElementsByTagName("service")[0];
+            Assert.AreEqual("mediaProjection", service.GetAttribute("foregroundServiceType", "http://schemas.android.com/apk/res/android"));
+            Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("service").Count);
+        }
+    }
+}

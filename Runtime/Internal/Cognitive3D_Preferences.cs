@@ -78,6 +78,7 @@ namespace Cognitive3D
         public bool TrackGPSLocation;
         public float GPSAccuracy = 2;
         public bool RecordFloorPosition = true;
+        public bool RecordHeadsetView = false;
 
         public int GazeLayerMask = -1;
         public int DynamicLayerMask = -1;
