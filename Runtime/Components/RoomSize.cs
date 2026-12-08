@@ -56,6 +56,9 @@ namespace Cognitive3D.Components
             Cognitive3D_Manager.OnPreSessionEnd += Cognitive3D_Manager_OnPreSessionEnd;
             Cognitive3D_Manager.OnUpdate += Cognitive3D_Manager_OnUpdate;
             previousBoundaryPoints = BoundaryUtil.GetCurrentBoundaryPoints();
+            previousRoomSize = Vector3.zero;
+            isHMDOutsideBoundary = false;
+            currentTime = 0;
 
             CalculateAndRecordRoomsize(false, false);
             GetRoomSize(ref previousRoomSize);
@@ -227,12 +230,21 @@ namespace Cognitive3D.Components
             }
         }
 
+        internal delegate bool RoomSizeReader(ref Vector3 roomSize);
+
+        internal static RoomSizeReader ReadRoomSize = ReadPlatformRoomSize;
+
         /// <summary>
         /// Calculates and writes the value of the roomsize as a Vector3
         /// </summary>
         /// <param name="roomSize"> The variable the roomsize value will be written to</param>
         /// <returns> True if roomsize available, false otherwise</returns>
         private bool GetRoomSize(ref Vector3 roomSize)
+        {
+            return ReadRoomSize(ref roomSize);
+        }
+
+        static bool ReadPlatformRoomSize(ref Vector3 roomSize)
         {
 #if C3D_STEAMVR2
             float roomX = 0;
