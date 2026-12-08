@@ -34,36 +34,19 @@ namespace Cognitive3D
             public string Rate;
 
             /// <summary>
-            /// The time it will be next recorded (increments in UpdateInterval)
-            /// </summary>
-            public float NextRecordTime;
-
-            /// <summary>
-            /// 1/frequency
-            /// </summary>
-            public float UpdateInterval;
-            
-            /// <summary>
             /// Storing the previous value of this sensor
             /// </summary>
             public LastSensor LastSensorValue;
+
+            /// <summary>
+            /// True once a value of this sensor has been sent. Until then LastSensorValue holds the initial value
+            /// </summary>
+            public bool HasRecordedValue;
 
             public SensorData(string name, float rate, LastSensor lastSensor)
             {
                 Name = name;
                 Rate = string.Format("{0:0.00}", rate);
-                
-                // Default rate is 10Hz
-                if (rate == 0)
-                {
-                    UpdateInterval = 1 / 10;
-                    Util.logWarning("Initializing Sensor " + name + " at 0 hz! Defaulting to 10hz");
-                }
-                else
-                {
-                    UpdateInterval = 1 / rate;
-                }
-
                 LastSensorValue = lastSensor;
             }
         }
@@ -96,6 +79,8 @@ namespace Cognitive3D
         /// </summary>
         internal static Dictionary<string, SensorData> sensorData = new Dictionary<string, SensorData>();
 
+        internal static System.Func<float> Clock = () => Time.realtimeSinceStartup;
+
         static bool hasDisplayedSceneIdWarning;
         static bool hasDisplayedInitializeWarning;
 
@@ -118,12 +103,18 @@ namespace Cognitive3D
             {
                 return;
             }
-            sensorData.Add(sensorName, new SensorData(sensorName, HzRate, new LastSensor(initialValue, Time.realtimeSinceStartup)));
-
-            CoreInterface.InitializeSensor(sensorName, HzRate);
+            AddSensor(sensorName, HzRate, initialValue);
 
             if (OnNewSensorRecorded != null)
                 OnNewSensorRecorded(sensorName, initialValue, Util.Timestamp(Time.frameCount));
+        }
+
+        static SensorData AddSensor(string sensorName, float HzRate, float initialValue)
+        {
+            var data = new SensorData(sensorName, HzRate, new LastSensor(initialValue, Clock()));
+            sensorData.Add(sensorName, data);
+            CoreInterface.InitializeSensor(sensorName, HzRate);
+            return data;
         }
 
         /// <summary>
@@ -175,33 +166,31 @@ namespace Cognitive3D
                 return;
             }
 
-            //check next valid write time
-            if (sensorData.ContainsKey(category))
+            SensorData data;
+            if (!sensorData.TryGetValue(category, out data))
             {
-                if (unixTimestamp < sensorData[category].NextRecordTime)
+                data = AddSensor(category, 10, value);
+            }
+
+            float now = Clock();
+            if (data.HasRecordedValue)
+            {
+                //only send if changed enough or more than two seconds since the last send
+                bool changed = System.Math.Abs(data.LastSensorValue.value - value) >= SENSOR_VALUE_CHANGE_THRESHOLD;
+                bool keepAlive = (now - data.LastSensorValue.recordedTime) >= MIN_FREQUENCY_KEEP_ALIVE_SIGNAL;
+                if (!changed && !keepAlive)
                 {
-                    //recording too fast!
                     return;
                 }
             }
-            else
-            {
-                InitializeSensor(category, 10, value);
-            }
 
-            //if ONLY changed enough or more than two seconds
-            if (System.Math.Abs(sensorData[category].LastSensorValue.value - value) >= SENSOR_VALUE_CHANGE_THRESHOLD ||
-                (Time.realtimeSinceStartup - sensorData[category].LastSensorValue.recordedTime) >= MIN_FREQUENCY_KEEP_ALIVE_SIGNAL)
-            {
-                //update internal values and record data
-                sensorData[category].NextRecordTime = Time.realtimeSinceStartup + sensorData[category].UpdateInterval;
-                sensorData[category].LastSensorValue = new LastSensor(value, Time.realtimeSinceStartup);
+            data.HasRecordedValue = true;
+            data.LastSensorValue = new LastSensor(value, now);
 
-                CoreInterface.RecordSensor(category, value, unixTimestamp);
+            CoreInterface.RecordSensor(category, value, unixTimestamp);
 
-                if (OnNewSensorRecorded != null)
-                    OnNewSensorRecorded(category, value, unixTimestamp);
-            }
+            if (OnNewSensorRecorded != null)
+                OnNewSensorRecorded(category, value, unixTimestamp);
         }
 
         //used by active session view
