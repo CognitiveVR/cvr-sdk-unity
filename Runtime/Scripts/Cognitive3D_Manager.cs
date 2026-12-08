@@ -10,6 +10,7 @@ using Valve.VR;
 #endif
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3DEditor")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Editor")]
 
 /// <summary>
 /// Initializes Cognitive3D Analytics. Add components to track additional events
@@ -29,7 +30,7 @@ namespace Cognitive3D
     [DefaultExecutionOrder(-50)]
     public class Cognitive3D_Manager : MonoBehaviour
     {
-        public static readonly string SDK_VERSION = "2.6.0";
+        public static readonly string SDK_VERSION = "2.6.1";
     
         private static Cognitive3D_Manager instance;
         public static Cognitive3D_Manager Instance
