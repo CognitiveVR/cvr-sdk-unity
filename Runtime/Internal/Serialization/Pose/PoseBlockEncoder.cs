@@ -33,12 +33,14 @@ namespace Cognitive3D.Serialization
         {
             internal readonly byte[] Blob; // prefix + compressed body: what gets uploaded/stored
             internal readonly int SampleCount;
-            internal readonly long StartMicroseconds;
-            internal Result(byte[] blob, int sampleCount, long startMicroseconds)
+            internal readonly long StartMicroseconds; // epoch us of the block's first sample (times[0])
+            internal readonly long EndMicroseconds;   // epoch us of the block's last sample (inclusive); for the upload part's endUs
+            internal Result(byte[] blob, int sampleCount, long startMicroseconds, long endMicroseconds)
             {
                 Blob = blob;
                 SampleCount = sampleCount;
                 StartMicroseconds = startMicroseconds;
+                EndMicroseconds = endMicroseconds;
             }
         }
 
@@ -104,6 +106,7 @@ namespace Cognitive3D.Serialization
 
             // --- times (int32 deltas, times[0] = 0) ---
             long startUs = buffer.GetTime(0);
+            long endUs = buffer.GetTime(n - 1); // last sample's epoch us; the upload part reports this as endUs
             var times = new int[n];
             times[0] = 0;
             for (int i = 1; i < n; i++)
@@ -249,7 +252,7 @@ namespace Cognitive3D.Serialization
                 if (stagedPrevRotation[j] != null) { prevRotation[j] = stagedPrevRotation[j]; }
             }
 
-            return new Result(blob, n, startUs);
+            return new Result(blob, n, startUs, endUs);
         }
 
         /// <summary>floor((double)x / step + 0.5) in double; step = stepNano * 1e-9. Rejects values that do not fit int32.</summary>

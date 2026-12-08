@@ -9,7 +9,7 @@ namespace Cognitive3D.Serialization
     /// untouched. Pure C# via <see cref="CapnpMessageBuilder"/> - no plugin, runs everywhere.
     ///
     /// Struct layouts (validated against `capnp decode`):
-    ///   PosePayload    data 2w, ptr 7w   (sceneVersion@0.0, part@0.4, sessionStartMs@1.0;
+    ///   PosePayload    data 4w, ptr 7w   (sceneVersion@0.0, part@0.4, sessionStartMs@1.0, startUs@2.0, endUs@3.0;
     ///                                      ptr 0 userId,1 sessionId,2 sceneId,3 formatVersion,4 sdkVersion,5 manifests,6 blocks)
     ///   ObjectManifest data 1w, ptr 8w   (firstSeq@0.0; ptr 0 manifestId,1 name,2 mesh,3 fileType,4 riggingMappingType,5 joints,6 root,7 properties)
     ///   Joint          data 1w, ptr 2w   (j@0.0; ptr 0 meshName,1 properties)
@@ -50,24 +50,26 @@ namespace Cognitive3D.Serialization
         internal static byte[] Build(
             string userId, string sessionId, string sceneId, uint sceneVersion, string formatVersion,
             ulong sessionStartMs, string sdkVersion, uint part,
-            IList<Manifest> manifests, IList<Block> blocks)
+            IList<Manifest> manifests, IList<Block> blocks, long startUs, long endUs)
         {
             var b = new CapnpMessageBuilder();
-            int pp = b.BeginRoot(2, 7);
+            int pp = b.BeginRoot(4, 7);
 
             b.SetUInt32(pp, 0, sceneVersion);
             b.SetUInt32(pp, 4, part);
             b.SetUInt64(pp + 1, 0, sessionStartMs);
+            b.SetInt64(pp + 2, 0, startUs);   // part time range: earliest block start (0 = not sent, e.g. a manifest-only part)
+            b.SetInt64(pp + 3, 0, endUs);     // part time range: latest sample time, inclusive (0 = not sent)
 
-            b.SetText(pp + 2, userId);
-            b.SetText(pp + 3, sessionId);
-            b.SetText(pp + 4, sceneId);
-            b.SetText(pp + 5, formatVersion);
-            b.SetText(pp + 6, sdkVersion);
+            b.SetText(pp + 4, userId);
+            b.SetText(pp + 5, sessionId);
+            b.SetText(pp + 6, sceneId);
+            b.SetText(pp + 7, formatVersion);
+            b.SetText(pp + 8, sdkVersion);
 
             if (manifests != null && manifests.Count > 0)
             {
-                int first = b.SetStructList(pp + 7, manifests.Count, 1, 8);
+                int first = b.SetStructList(pp + 9, manifests.Count, 1, 8);
                 for (int i = 0; i < manifests.Count; i++)
                 {
                     int em = first + i * (1 + 8);
@@ -96,7 +98,7 @@ namespace Cognitive3D.Serialization
 
             if (blocks != null && blocks.Count > 0)
             {
-                int first = b.SetStructList(pp + 8, blocks.Count, 3, 2); // blocks: data 2w + ptr index 6 => word pp+8
+                int first = b.SetStructList(pp + 10, blocks.Count, 3, 2); // blocks: ptr index 6; pointer section now starts at pp+4 => word pp+10
                 for (int i = 0; i < blocks.Count; i++)
                 {
                     int bw = first + i * (3 + 2);

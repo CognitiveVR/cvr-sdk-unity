@@ -53,7 +53,7 @@ namespace Cognitive3D
         {
             if (manifestOrNull != null)
             {
-                PostEnvelope(new List<PosePayloadEnvelope.Manifest> { manifestOrNull }, null); // manifest alone, now
+                PostEnvelope(new List<PosePayloadEnvelope.Manifest> { manifestOrNull }, null, 0, 0); // manifest alone, now (no blocks => startUs/endUs = 0)
             }
 
             bool wasEmpty = queue.Count == 0;
@@ -86,9 +86,13 @@ namespace Cognitive3D
             if (queue.Count == 0) { return; }
 
             var blocks = new List<PosePayloadEnvelope.Block>(queue.Count);
+            long partStartUs = long.MaxValue;  // earliest block start in this part (the envelope's startUs)
+            long partEndUs = long.MinValue;    // latest sample time in this part, inclusive (the envelope's endUs)
             for (int i = 0; i < queue.Count; i++)
             {
                 var q = queue[i];
+                if (q.Block.StartMicroseconds < partStartUs) { partStartUs = q.Block.StartMicroseconds; }
+                if (q.Block.EndMicroseconds > partEndUs) { partEndUs = q.Block.EndMicroseconds; }
                 blocks.Add(new PosePayloadEnvelope.Block
                 {
                     ManifestId = q.ManifestId,
@@ -102,11 +106,15 @@ namespace Cognitive3D
             queue.Clear();
             pendingBytes = 0;
 
-            PostEnvelope(null, blocks);
+            PostEnvelope(null, blocks, partStartUs, partEndUs);
         }
 
-        /// <summary>Builds one Cap'n Proto envelope (manifests, blocks, or both) and POSTs it. Either list may be null.</summary>
-        static void PostEnvelope(IList<PosePayloadEnvelope.Manifest> manifests, IList<PosePayloadEnvelope.Block> blocks)
+        /// <summary>
+        /// Builds one Cap'n Proto envelope (manifests, blocks, or both) and POSTs it. Either list may be null.
+        /// startUs/endUs are the part's time range (earliest block start, latest sample time); pass 0/0 for a
+        /// part with no blocks (e.g. a manifest-only part) - the gateway reads 0 as "not sent".
+        /// </summary>
+        static void PostEnvelope(IList<PosePayloadEnvelope.Manifest> manifests, IList<PosePayloadEnvelope.Block> blocks, long startUs, long endUs)
         {
             if (!Cognitive3D_Manager.IsInitialized) { return; }
             var scene = Cognitive3D_Manager.TrackingScene;
@@ -123,7 +131,7 @@ namespace Cognitive3D
                 Cognitive3D_Manager.SDK_VERSION,
                 (uint)p,
                 manifests,
-                blocks);
+                blocks, startUs, endUs);
 
             string url = CognitiveStatics.PostPoseData();
             NetworkManager.PostPoseEnvelope(url, envelope);
