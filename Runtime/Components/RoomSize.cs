@@ -56,9 +56,6 @@ namespace Cognitive3D.Components
             Cognitive3D_Manager.OnPreSessionEnd += Cognitive3D_Manager_OnPreSessionEnd;
             Cognitive3D_Manager.OnUpdate += Cognitive3D_Manager_OnUpdate;
             previousBoundaryPoints = BoundaryUtil.GetCurrentBoundaryPoints();
-            previousRoomSize = Vector3.zero;
-            isHMDOutsideBoundary = false;
-            currentTime = 0;
 
             CalculateAndRecordRoomsize(false, false);
             GetRoomSize(ref previousRoomSize);
@@ -370,6 +367,9 @@ namespace Cognitive3D.Components
         {
             Cognitive3D_Manager.OnUpdate -= Cognitive3D_Manager_OnUpdate;
             Cognitive3D_Manager.OnPreSessionEnd -= Cognitive3D_Manager_OnPreSessionEnd;
+            previousRoomSize = Vector3.zero;
+            isHMDOutsideBoundary = false;
+            currentTime = 0;
 
 #if C3D_VIVEWAVE
             SystemEvent.Remove(WVR_EventType.WVR_EventType_ArenaChanged, ArenaChanged);

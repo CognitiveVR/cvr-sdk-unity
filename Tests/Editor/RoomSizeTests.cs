@@ -18,7 +18,7 @@ namespace Cognitive3D.Tests
         List<string> sensorPosts;
         bool boundaryKnown;
         Vector3 boundarySize;
-        bool sessionOpen;
+        int sessionBeginCalls;
 
         [SetUp]
         public void SetUp()
@@ -38,7 +38,7 @@ namespace Cognitive3D.Tests
         [TearDown]
         public void TearDown()
         {
-            if (sessionOpen) { EndSession(); }
+            if (sessionBeginCalls > 0) { EndSession(); }
             Object.DestroyImmediate(host);
 
             SetManagerProperty("TrackingScene", null);
@@ -76,14 +76,22 @@ namespace Cognitive3D.Tests
             SetSharedCoreField("IsInitialized", true);
             SetManagerProperty("IsInitialized", true);
 
+            CallOnSessionBegin();
+        }
+
+        void CallOnSessionBegin()
+        {
+            sessionBeginCalls++;
             typeof(RoomSize).GetMethod("OnSessionBegin", InstanceMembers).Invoke(roomSize, null);
-            sessionOpen = true;
         }
 
         void EndSession()
         {
-            typeof(RoomSize).GetMethod("Cognitive3D_Manager_OnPreSessionEnd", InstanceMembers).Invoke(roomSize, null);
-            sessionOpen = false;
+            var onPreSessionEnd = typeof(RoomSize).GetMethod("Cognitive3D_Manager_OnPreSessionEnd", InstanceMembers);
+            for (; sessionBeginCalls > 0; sessionBeginCalls--)
+            {
+                onPreSessionEnd.Invoke(roomSize, null);
+            }
 
             SetManagerProperty("IsInitialized", false);
             SharedCore.Reset();
@@ -144,6 +152,18 @@ namespace Cognitive3D.Tests
 
             Assert.AreEqual(0, RoomSizePosts());
             Assert.AreEqual(0f, (float)SessionProperty("c3d.roomsizeMeters"));
+        }
+
+        [Test]
+        public void ReenabledDuringSession_BoundaryUnknown_KeepsSessionsRoomSize()
+        {
+            BeginSession();
+            boundaryKnown = false;
+
+            CallOnSessionBegin();
+
+            Assert.AreEqual(1, RoomSizePosts());
+            Assert.AreEqual(boundarySize.x * boundarySize.z, (float)SessionProperty("c3d.roomsizeMeters"));
         }
     }
 }
