@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace Cognitive3D.Components
 {
@@ -128,6 +129,7 @@ namespace Cognitive3D.Components
                     Cognitive3D_Manager.TrackingSceneVersionNumber, (long)(Cognitive3D_Manager.SessionTimeStamp * 1000));
                 active = true;
                 Cognitive3D_Manager.OnPreSessionEnd += End;
+                Cognitive3D_Manager.OnLevelLoaded += OnLevelLoaded;
                 SetEnabledProperty(false);
                 StartCapture();
             }
@@ -187,6 +189,25 @@ namespace Cognitive3D.Components
             poseCount = 0;
         }
 
+        void OnLevelLoaded(Scene scene, LoadSceneMode mode, bool hasSceneId)
+        {
+            SceneChanged(mode, hasSceneId, Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber);
+        }
+
+        internal void SceneChanged(LoadSceneMode mode, bool hasSceneId, string sceneId, int sceneVersion)
+        {
+            if (!active) { return; }
+            if (hasSceneId)
+            {
+                plugin.SetScene(sessionId, sceneId, sceneVersion, (long)Util.TimestampMS());
+            }
+            else if (mode == LoadSceneMode.Single)
+            {
+                // other streams record nothing for a scene without a scene id, so the video pauses too
+                plugin.SetScene(sessionId, string.Empty, 0, (long)Util.TimestampMS());
+            }
+        }
+
         internal void Pause(bool paused)
         {
             if (!active) { return; }
@@ -210,6 +231,7 @@ namespace Cognitive3D.Components
         {
             if (!active) { return; }
             Cognitive3D_Manager.OnPreSessionEnd -= End;
+            Cognitive3D_Manager.OnLevelLoaded -= OnLevelLoaded;
             active = false;
             try
             {
@@ -337,6 +359,7 @@ namespace Cognitive3D.Components
         void SetEnabled(bool on);
         void BeginSession(string id, string deviceId, string sceneId, int sceneVersion, long startMilliseconds);
         void EndSession(string id, long endMilliseconds);
+        void SetScene(string sessionId, string sceneId, int sceneVersion, long atMilliseconds);
         void AddPoses(long[] times, float[] poses, int count);
         bool StartCapture(int width, int height);
         void StopCapture();
@@ -372,6 +395,7 @@ namespace Cognitive3D.Components
         public void SetEnabled(bool on) { live.CallStatic("setEnabled", on); }
         public void BeginSession(string id, string deviceId, string sceneId, int sceneVersion, long startMilliseconds) { live.CallStatic("beginSession", id, deviceId, sceneId ?? string.Empty, sceneVersion, startMilliseconds); }
         public void EndSession(string id, long endMilliseconds) { live.CallStatic("endSession", id, endMilliseconds); }
+        public void SetScene(string sessionId, string sceneId, int sceneVersion, long atMilliseconds) { live.CallStatic("setScene", sessionId, sceneId, sceneVersion, atMilliseconds); }
         public void AddPoses(long[] times, float[] poses, int count) { live.CallStatic("addPoses", times, poses, count); }
 
         public bool StartCapture(int width, int height)

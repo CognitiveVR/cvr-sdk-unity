@@ -3,6 +3,7 @@ using System.Linq;
 using System.Xml;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Cognitive3D.Components;
 
 namespace Cognitive3D.Tests
@@ -24,6 +25,7 @@ namespace Cognitive3D.Tests
             public void SetEnabled(bool on) { Calls.Add("enabled " + on); }
             public void BeginSession(string id, string deviceId, string sceneId, int sceneVersion, long startMilliseconds) { Calls.Add("begin " + id); }
             public void EndSession(string id, long endMilliseconds) { Calls.Add("end " + id); }
+            public void SetScene(string sessionId, string sceneId, int sceneVersion, long atMilliseconds) { Calls.Add("scene " + sceneId + " " + sceneVersion); }
             public void AddPoses(long[] times, float[] poses, int count)
             {
                 Calls.Add("poses " + count);
@@ -211,6 +213,32 @@ namespace Cognitive3D.Tests
             Assert.AreEqual(4, events[0].Value["chunks_made"]);
             Assert.AreEqual(12, events[0].Value["frames_outside_session"]);
             Assert.IsFalse(recorder.IsActive);
+        }
+
+        [Test]
+        public void SceneChangesFollowTheTrackingScene()
+        {
+            recorder.Begin();
+            plugin.Calls.Clear();
+
+            recorder.SceneChanged(LoadSceneMode.Single, true, "scene-b", 3);
+            recorder.SceneChanged(LoadSceneMode.Single, false, "scene-b", 3);
+            recorder.SceneChanged(LoadSceneMode.Additive, false, "scene-b", 3);
+            recorder.SceneChanged(LoadSceneMode.Additive, true, "scene-c", 1);
+
+            CollectionAssert.AreEqual(new[] { "scene scene-b 3", "scene  0", "scene scene-c 1" }, plugin.Calls);
+        }
+
+        [Test]
+        public void SceneChangesAfterTheSessionEndAreIgnored()
+        {
+            recorder.Begin();
+            recorder.End();
+            plugin.Calls.Clear();
+
+            recorder.SceneChanged(LoadSceneMode.Single, true, "scene-b", 3);
+
+            Assert.IsEmpty(plugin.Calls);
         }
 
         [Test]
