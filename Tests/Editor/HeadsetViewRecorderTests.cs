@@ -510,9 +510,22 @@ namespace Cognitive3D.Tests
             var sentWhileCapturing = PostedProperty();
             recorder.End();
 
-            Assert.IsNull(sentAtBegin);
-            Assert.AreEqual(true, sentWhileCapturing);
+            Assert.AreEqual(true, sentAtBegin);
+            Assert.IsNull(sentWhileCapturing);
             Assert.IsNull(PostedProperty());
+        }
+
+        [Test]
+        public void CaptureThatStartsBeforeTheFirstPollStillCountsAtTheEnd()
+        {
+            StartCoreSession();
+            recorder.Begin();
+            Assert.IsNull(PostedProperty());
+
+            plugin.Capturing = true;
+            recorder.End();
+
+            Assert.AreEqual(true, PostedProperty());
         }
 
         [Test]

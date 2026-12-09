@@ -146,6 +146,7 @@ namespace Cognitive3D.Components
                 Cognitive3D_Manager.OnLevelLoaded += OnLevelLoaded;
                 SetEnabledProperty(false);
                 if (!turnedOff) { StartCapture(); }
+                if (plugin.IsCapturing()) { SetEnabledProperty(true); }
             }
             catch (Exception e)
             {
@@ -274,9 +275,9 @@ namespace Cognitive3D.Components
             Cognitive3D_Manager.OnPreSessionEnd -= End;
             Cognitive3D_Manager.OnLevelLoaded -= OnLevelLoaded;
             active = false;
-            if (enabledProperty != true) { SendEnabledPropertyOff(); }
             try
             {
+                if (plugin.IsCapturing()) { SetEnabledProperty(true); }
                 // capture keeps running into the next session, so the wearer is not asked to consent again
                 FlushPoses();
                 plugin.EndSession(sessionId, (long)Util.TimestampMS());
@@ -285,6 +286,10 @@ namespace Cognitive3D.Components
             catch (Exception e)
             {
                 Util.logError("HeadsetViewRecorder: could not end - " + e.Message);
+            }
+            finally
+            {
+                if (enabledProperty != true) { SendEnabledPropertyOff(); }
             }
         }
 
