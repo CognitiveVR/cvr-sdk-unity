@@ -20,8 +20,9 @@ namespace Cognitive3D.Components
             Cognitive3D_Manager.OnUpdate += Cognitive3D_Manager_OnUpdate;
             Cognitive3D_Manager.OnPreSessionEnd += Cognitive3D_Manager_OnPreSessionEnd;
 
-            // Registering hands
+            // Registering hands; each session declares them again in its own manifest
             Cognitive3D_Manager.OnLevelLoaded += OnLevelLoaded;
+            handsRegistered = false;
             RegisterHands();
         }
 

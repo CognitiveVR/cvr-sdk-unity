@@ -15,6 +15,8 @@ namespace Cognitive3D.Components
     {
         public InputUtil.ControllerType FallbackControllerType;
 
+        internal static System.Func<XRNode, bool> IsControllerValid = node => InputUtil.TryGetInputDevice(node, out _);
+
         private readonly float ControllerTrackingInterval = 1;
 
         /// <summary>
@@ -83,7 +85,7 @@ namespace Cognitive3D.Components
         bool rightControllerLostTracking;
 
         /// <summary>
-        /// Event triggered when controllers are registered as dynamics
+        /// Event triggered each time a controller is registered as a dynamic
         /// </summary>
         public static event System.Action OnControllerRegistered;
 
@@ -110,8 +112,10 @@ namespace Cognitive3D.Components
             Cognitive3D_Manager.OnUpdate += Cognitive3D_Manager_OnUpdate;
             Cognitive3D_Manager.OnPreSessionEnd += Cognitive3D_Manager_OnPreSessionEnd;
             
-            // Registering controllers
+            // Registering controllers; each session declares them again in its own manifest
             Cognitive3D_Manager.OnLevelLoaded += OnLevelLoaded;
+            leftControllerRegistered = false;
+            rightControllerRegistered = false;
             RegisterControllers();
         }
 
@@ -154,25 +158,27 @@ namespace Cognitive3D.Components
                 return;
             }
 
+            bool registered = false;
+
             // Check if the left controller is valid and not yet registered
-                if (!leftControllerRegistered && InputUtil.TryGetInputDevice(XRNode.LeftHand, out InputDevice leftController))
-                {
-                    DynamicManager.RegisterController(XRNode.LeftHand, false, FallbackControllerType);
-                    leftControllerRegistered = true;
-                }
+            if (!leftControllerRegistered && IsControllerValid(XRNode.LeftHand))
+            {
+                DynamicManager.RegisterController(XRNode.LeftHand, false, FallbackControllerType);
+                leftControllerRegistered = true;
+                registered = true;
+            }
 
             // Check if the right controller is valid and not yet registered
-            if (!rightControllerRegistered && InputUtil.TryGetInputDevice(XRNode.RightHand, out InputDevice rightController))
+            if (!rightControllerRegistered && IsControllerValid(XRNode.RightHand))
             {
                 DynamicManager.RegisterController(XRNode.RightHand, true, FallbackControllerType);
                 rightControllerRegistered = true;
+                registered = true;
             }
 
-            // Invoke event if both controllers are registered
-            if (leftControllerRegistered && rightControllerRegistered)
-            {
-                OnControllerRegistered?.Invoke();
-            }
+            if (!registered) { return; }
+
+            OnControllerRegistered?.Invoke();
 
             // If hand tracking is enabled, update the input state based on the current tracked device
             // Otherwise, set the controllers' enabled state to true by specifying the input type as Controller
@@ -269,6 +275,11 @@ namespace Cognitive3D.Components
 
                 if (currentTime > ControllerTrackingInterval)
                 {
+                    if (Cognitive3D_Manager.Instance.autoInitializePlayerSetup && (!leftControllerRegistered || !rightControllerRegistered))
+                    {
+                        RegisterControllers();
+                    }
+
                     if (wasLeftControllerFound)
                     {
                         SensorRecorder.RecordDataPoint("c3d.controller.left.height.fromHMD", leftControllerToHMD.y);

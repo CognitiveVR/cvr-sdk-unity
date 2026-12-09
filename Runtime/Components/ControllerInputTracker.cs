@@ -32,7 +32,9 @@ namespace Cognitive3D.Components
 
         protected override void OnSessionBegin()
         {
+            ControllerTracking.OnControllerRegistered -= Init;
             ControllerTracking.OnControllerRegistered += Init;
+            if (Cognitive3D_Manager.Instance.autoInitializePlayerSetup) { Init(); }
         }
 
         void Init()
@@ -49,8 +51,9 @@ namespace Cognitive3D.Components
             }
             else
             {
-                LeftHand = DynamicManager.GetInputDynamicData(InputUtil.InputType.Controller, false);
-                RightHand = DynamicManager.GetInputDynamicData(InputUtil.InputType.Controller, true);
+                bool hasLeft = DynamicManager.TryGetInputDynamicData(InputUtil.InputType.Controller, false, out LeftHand);
+                bool hasRight = DynamicManager.TryGetInputDynamicData(InputUtil.InputType.Controller, true, out RightHand);
+                if (!hasLeft && !hasRight) { return; }
 
                 leftHandId = LeftHand.Id;
                 leftControllerDisplay = LeftHand.ControllerType;
