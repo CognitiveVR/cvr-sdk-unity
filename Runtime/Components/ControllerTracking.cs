@@ -178,13 +178,15 @@ namespace Cognitive3D.Components
                 registered = true;
             }
 
-            if (!registered) { return; }
-
-            OnAnyControllerRegistered?.Invoke();
+            if (registered)
+            {
+                OnAnyControllerRegistered?.Invoke();
+            }
             if (leftControllerRegistered && rightControllerRegistered)
             {
                 OnControllerRegistered?.Invoke();
             }
+            if (!registered) { return; }
 
             // If hand tracking is enabled, update the input state based on the current tracked device
             // Otherwise, set the controllers' enabled state to true by specifying the input type as Controller

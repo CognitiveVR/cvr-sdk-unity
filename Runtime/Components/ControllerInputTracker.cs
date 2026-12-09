@@ -32,6 +32,12 @@ namespace Cognitive3D.Components
 
         protected override void OnSessionBegin()
         {
+#if !C3D_STEAMVR2
+            initializedLeftId = null;
+            initializedRightId = null;
+#endif
+            ControllerTracking.OnControllerRegistered -= Init;
+            ControllerTracking.OnControllerRegistered += Init;
             ControllerTracking.OnAnyControllerRegistered -= Init;
             ControllerTracking.OnAnyControllerRegistered += Init;
             if (Cognitive3D_Manager.Instance.autoInitializePlayerSetup) { Init(); }
@@ -272,6 +278,7 @@ namespace Cognitive3D.Components
         protected override void OnDisable()
         {
             base.OnDisable();
+            ControllerTracking.OnControllerRegistered -= Init;
             ControllerTracking.OnAnyControllerRegistered -= Init;
 #if C3D_STEAMVR2
             foreach (var action in C3D_ActionSet.allActions)

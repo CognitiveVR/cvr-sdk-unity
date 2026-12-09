@@ -186,6 +186,36 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
+        public void ASecondSessionDeclaresTheControllersUnderTheSameIds()
+        {
+            BeginSession();
+            var firstIds = ActiveInputIds();
+            EndSession();
+
+            BeginSession();
+
+            CollectionAssert.AreEquivalent(firstIds, ActiveInputIds());
+        }
+
+        [Test]
+        public void TheRegisteredEventFiresAgainWhenTrackingReturns()
+        {
+            BeginSession();
+            int raised = 0;
+            System.Action onRegistered = () => raised++;
+            ControllerTracking.OnControllerRegistered += onRegistered;
+            try
+            {
+                typeof(ControllerTracking).GetMethod("RegisterControllers", InstanceMembers).Invoke(tracking, null);
+                Assert.AreEqual(1, raised);
+            }
+            finally
+            {
+                ControllerTracking.OnControllerRegistered -= onRegistered;
+            }
+        }
+
+        [Test]
         public void TheRegisteredEventWaitsForBothControllers()
         {
             int raised = 0;
@@ -252,6 +282,30 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
+        public void ManualSetupStartsInputTrackingWhenControllersAreRegistered()
+        {
+            Cognitive3D_Manager.Instance.autoInitializePlayerSetup = false;
+            inputTracker = host.AddComponent<ControllerInputTracker>();
+            SetSharedCoreField("IsInitialized", true);
+            typeof(Cognitive3D_Manager).GetProperty("IsInitialized", StaticMembers).SetValue(null, true);
+            try
+            {
+                typeof(ControllerInputTracker).GetMethod("OnSessionBegin", InstanceMembers).Invoke(inputTracker, null);
+                Assert.IsNull(SessionProperty("c3d.device.controllerinputs.enabled"));
+
+                var registered = (System.Action)typeof(ControllerTracking).GetField("OnControllerRegistered", StaticMembers).GetValue(null);
+                registered?.Invoke();
+
+                Assert.AreEqual(true, SessionProperty("c3d.device.controllerinputs.enabled"));
+            }
+            finally
+            {
+                typeof(Cognitive3D_Manager).GetProperty("IsInitialized", StaticMembers).SetValue(null, false);
+                SharedCore.Reset();
+            }
+        }
+
+        [Test]
         public void InputsAreNotReportedInASessionWithNoController()
         {
             inputTracker = host.AddComponent<ControllerInputTracker>();
@@ -269,11 +323,13 @@ namespace Cognitive3D.Tests
         {
             inputTracker = host.AddComponent<ControllerInputTracker>();
             BeginSession();
+            var firstSessionStates = ButtonStates("RightLastFrameButtonStates");
             EndSession();
 
             BeginSession();
 
             Assert.AreEqual(true, SessionProperty("c3d.device.controllerinputs.enabled"));
+            Assert.AreNotSame(firstSessionStates, ButtonStates("RightLastFrameButtonStates"));
             Assert.That(ButtonStates("RightLastFrameButtonStates"), Is.Not.Empty);
             Assert.That(ButtonStates("LeftLastFrameButtonStates"), Is.Not.Empty);
         }

@@ -777,6 +777,18 @@ namespace Cognitive3D
         internal static void InputReset()
         {
             if (!Cognitive3D_Manager.IsInitialized) return;
+            for (int i = 0; i < ActiveInputsArray.Length; i++)
+            {
+                if (!ActiveInputsArray[i].active) { continue; }
+                for (int j = 0; j < DynamicObjectIdArray.Length; j++)
+                {
+                    if (DynamicObjectIdArray[j].Id == ActiveInputsArray[i].Id)
+                    {
+                        DynamicObjectIdArray[j].Used = false;
+                        break;
+                    }
+                }
+            }
             Array.Clear(ActiveInputsArray, 0, ActiveInputsArray.Length);
         }
 #endregion
