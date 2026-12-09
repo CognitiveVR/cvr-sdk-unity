@@ -38,6 +38,9 @@ namespace Cognitive3D.Components
         IHeadsetViewPlugin plugin;
         string sessionId;
         bool active;
+        bool turnedOff;
+        bool capturing;
+        string refusalReason = string.Empty;
         bool resumeAfterPause;
         bool? enabledProperty;
         float sinceFlush;
@@ -46,6 +49,10 @@ namespace Cognitive3D.Components
         readonly long[] poseTimes = new long[PoseBatchSize];
         readonly float[] poses = new float[PoseBatchSize * PoseFloats];
 
+        /// <summary>Whether capture is running, as of the last state poll (twice a second).</summary>
+        public bool IsRecording { get { return plugin != null && capturing; } }
+        /// <summary>Why capture is not running, such as consent_denied or disabled; empty while it runs.</summary>
+        public string RefusalReason { get { return refusalReason; } }
         internal bool IsActive { get { return active; } }
         internal bool? EnabledPropertyValue { get { return enabledProperty; } }
 
@@ -98,21 +105,21 @@ namespace Cognitive3D.Components
 #if XRPF
             if (!XRPF.PrivacyFramework.Agreement.IsAgreementComplete || !XRPF.PrivacyFramework.Agreement.IsSpatialDataAllowed)
             {
-                SetEnabledProperty(false);
+                Refuse();
                 return;
             }
 #endif
 #if XRPF_ROOM_CAPTURE
             if (!XRPF.PrivacyFramework.Agreement.IsRoomCaptureDataAllowed)
             {
-                SetEnabledProperty(false);
+                Refuse();
                 return;
             }
 #endif
             if (!Cognitive3D_Preferences.Instance.RecordHeadsetView)
             {
                 Util.logWarning("HeadsetViewRecorder: Record Headset View is off in the Cognitive3D preferences");
-                SetEnabledProperty(false);
+                Refuse();
                 return;
             }
 
@@ -125,20 +132,43 @@ namespace Cognitive3D.Components
                 plugin.Configure(Cognitive3D_Preferences.Instance.Protocol + "://" + Cognitive3D_Preferences.Instance.Gateway,
                     RawApplicationKey(CognitiveStatics.ApplicationKey), Cognitive3D_Manager.SDK_VERSION);
                 plugin.SetCameraId(cameraId);
-                plugin.SetEnabled(true);
+                plugin.SetEnabled(!turnedOff);
                 plugin.BeginSession(sessionId, Cognitive3D_Manager.DeviceId, Cognitive3D_Manager.TrackingSceneId,
                     Cognitive3D_Manager.TrackingSceneVersionNumber, (long)(Cognitive3D_Manager.SessionTimeStamp * 1000));
                 active = true;
                 Cognitive3D_Manager.OnPreSessionEnd += End;
                 Cognitive3D_Manager.OnLevelLoaded += OnLevelLoaded;
                 SetEnabledProperty(false);
-                StartCapture();
+                if (!turnedOff) { StartCapture(); }
             }
             catch (Exception e)
             {
                 Util.logError("HeadsetViewRecorder: could not start - " + e.Message);
                 SetEnabledProperty(false);
             }
+        }
+
+        /// <summary>
+        /// Turns recording on or off. Off stops capture and uploads and keeps recorded chunks on the device;
+        /// it holds across sessions until recording is turned on again.
+        /// </summary>
+        public void SetRecording(bool on)
+        {
+            turnedOff = !on;
+            if (plugin == null) { return; }
+            if (on)
+            {
+                plugin.SetEnabled(true);
+                StartCapture();
+            }
+            else
+            {
+                FlushPoses();
+                resumeAfterPause = false;
+                plugin.SetEnabled(false);
+                capturing = false;
+            }
+            refusalReason = plugin.GetRefusalReason() ?? string.Empty;
         }
 
         void StartCapture()
@@ -150,14 +180,17 @@ namespace Cognitive3D.Components
 
         internal void Tick(float deltaTime, Transform hmd)
         {
-            if (!active) { return; }
+            if (plugin == null) { return; }
 
             sincePoll += deltaTime;
             if (sincePoll >= StatePollSeconds)
             {
                 sincePoll = 0;
-                SetEnabledProperty(plugin.IsCapturing());
+                capturing = plugin.IsCapturing();
+                refusalReason = plugin.GetRefusalReason() ?? string.Empty;
+                if (active) { SetEnabledProperty(capturing); }
             }
+            if (!active) { return; }
 
             if (hmd != null)
             {
@@ -211,7 +244,7 @@ namespace Cognitive3D.Components
 
         internal void Pause(bool paused)
         {
-            if (!active) { return; }
+            if (plugin == null) { return; }
             if (paused)
             {
                 // the platform's consent prompt pauses the app; stopping here would discard the answer
@@ -219,7 +252,8 @@ namespace Cognitive3D.Components
                 FlushPoses();
                 resumeAfterPause = plugin.IsCapturing();
                 plugin.StopCapture();
-                SetEnabledProperty(false);
+                capturing = false;
+                if (active) { SetEnabledProperty(false); }
             }
             else if (resumeAfterPause)
             {
@@ -236,9 +270,9 @@ namespace Cognitive3D.Components
             active = false;
             try
             {
+                // capture keeps running into the next session, so the wearer is not asked to consent again
                 FlushPoses();
                 plugin.EndSession(sessionId, (long)Util.TimestampMS());
-                plugin.StopCapture();
                 SendEvent(ReportEventName, ReportProperties(plugin.Report(sessionId), plugin.GetRefusalReason(), plugin.GetLastError()));
             }
             catch (Exception e)
@@ -247,11 +281,18 @@ namespace Cognitive3D.Components
             }
         }
 
-        void Stop()
+        void Refuse()
         {
-            if (!active) { return; }
+            Stop();
+            SetEnabledProperty(false);
+        }
+
+        internal void Stop()
+        {
+            if (plugin == null) { return; }
             FlushPoses();
             plugin.StopCapture();
+            capturing = false;
         }
 
         // true once capture has run in the session; a later stop does not clear it

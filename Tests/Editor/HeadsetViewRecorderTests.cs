@@ -22,7 +22,7 @@ namespace Cognitive3D.Tests
 
             public void Configure(string baseUrl, string applicationKey, string sdkVersion) { Calls.Add("configure " + baseUrl + " " + applicationKey); }
             public void SetCameraId(string id) { Calls.Add("camera " + id); }
-            public void SetEnabled(bool on) { Calls.Add("enabled " + on); }
+            public void SetEnabled(bool on) { Calls.Add("enabled " + on); if (!on) { Capturing = false; } }
             public void BeginSession(string id, string deviceId, string sceneId, int sceneVersion, long startMilliseconds) { Calls.Add("begin " + id); }
             public void EndSession(string id, long endMilliseconds) { Calls.Add("end " + id); }
             public void SetScene(string sessionId, string sceneId, int sceneVersion, long atMilliseconds) { Calls.Add("scene " + sceneId + " " + sceneVersion); }
@@ -174,6 +174,60 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
+        public void TurningOffStopsAndTurningOnStartsAgain()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+            Assert.IsTrue(recorder.IsRecording);
+            plugin.Calls.Clear();
+
+            recorder.SetRecording(false);
+            Assert.IsFalse(recorder.IsRecording);
+            recorder.SetRecording(true);
+
+            CollectionAssert.AreEqual(new[] { "enabled False", "enabled True", "start 1280x720" }, plugin.Calls);
+        }
+
+        [Test]
+        public void OffBeforeTheSessionHoldsAtBegin()
+        {
+            recorder.SetRecording(false);
+            Assert.IsEmpty(plugin.Calls);
+
+            recorder.Begin();
+
+            Assert.IsTrue(recorder.IsActive);
+            Assert.AreEqual("enabled False", plugin.Calls[2]);
+            Assert.IsFalse(plugin.Calls.Any(call => call.StartsWith("start ")));
+        }
+
+        [Test]
+        public void OffHoldsAcrossAPause()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.SetRecording(false);
+            plugin.Calls.Clear();
+
+            recorder.Pause(true);
+            recorder.Pause(false);
+
+            Assert.IsFalse(plugin.Calls.Any(call => call.StartsWith("start ")));
+        }
+
+        [Test]
+        public void StatusFollowsThePlugin()
+        {
+            recorder.Begin();
+            plugin.Refusal = "consent_denied";
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+
+            Assert.IsFalse(recorder.IsRecording);
+            Assert.AreEqual("consent_denied", recorder.RefusalReason);
+        }
+
+        [Test]
         public void PosesAreSentInBatchesOfSevenFloats()
         {
             recorder.Begin();
@@ -228,7 +282,7 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
-        public void EndSendsPosesEndsStopsThenReports()
+        public void EndSendsPosesEndsThenReportsAndKeepsCapturing()
         {
             recorder.Begin();
             string session = plugin.Calls[3].Substring("begin ".Length);
@@ -237,12 +291,72 @@ namespace Cognitive3D.Tests
 
             recorder.End();
 
-            CollectionAssert.AreEqual(new[] { "poses 1", "end " + session, "stop", "report " + session }, plugin.Calls);
+            CollectionAssert.AreEqual(new[] { "poses 1", "end " + session, "report " + session }, plugin.Calls);
             Assert.AreEqual(1, events.Count);
             Assert.AreEqual("c3d.headset_view.report", events[0].Key);
             Assert.AreEqual(4, events[0].Value["chunks_made"]);
             Assert.AreEqual(12, events[0].Value["frames_outside_session"]);
             Assert.IsFalse(recorder.IsActive);
+        }
+
+        [Test]
+        public void ANewSessionReusesTheRunningCapture()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.End();
+            plugin.Calls.Clear();
+
+            recorder.Begin();
+
+            Assert.AreEqual("enabled True", plugin.Calls[2]);
+            StringAssert.StartsWith("begin ", plugin.Calls[3]);
+            Assert.IsTrue(plugin.Capturing);
+            Assert.IsFalse(plugin.Calls.Contains("stop"));
+        }
+
+        [Test]
+        public void PauseAndQuitBetweenSessionsStopCapture()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.End();
+            plugin.Calls.Clear();
+
+            recorder.Pause(true);
+            plugin.Capturing = true;
+            recorder.Stop();
+
+            CollectionAssert.AreEqual(new[] { "stop", "stop" }, plugin.Calls);
+        }
+
+        [Test]
+        public void ANewSessionWithThePreferenceOffStopsTheRunningCapture()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.End();
+            plugin.Calls.Clear();
+
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = false;
+            recorder.Begin();
+
+            CollectionAssert.AreEqual(new[] { "stop" }, plugin.Calls);
+            Assert.IsFalse(recorder.IsRecording);
+        }
+
+        [Test]
+        public void TurningOffBetweenSessionsStopsCapture()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.End();
+            plugin.Calls.Clear();
+
+            recorder.SetRecording(false);
+
+            CollectionAssert.AreEqual(new[] { "enabled False" }, plugin.Calls);
+            Assert.IsFalse(plugin.Capturing);
         }
 
         [Test]
