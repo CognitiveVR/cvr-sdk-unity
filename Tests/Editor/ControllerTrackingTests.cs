@@ -81,6 +81,8 @@ namespace Cognitive3D.Tests
                 onPreSessionEnd.Invoke(tracking, null);
             }
 
+            // as Cognitive3D_Manager does after the session's last flush
+            DynamicManager.InputReset();
             typeof(Cognitive3D_Manager).GetProperty("IsInitialized", StaticMembers).SetValue(null, false);
             SharedCore.Reset();
             dynamicPosts.Clear();
@@ -158,16 +160,52 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
-        public void ASecondSessionKeepsOneEntryPerControllerWithTheSameIds()
+        public void RegisteringAgainKeepsOneEntryPerController()
         {
             BeginSession();
-            var firstIds = ActiveInputIds();
+
+            typeof(ControllerTracking).GetField("leftControllerRegistered", InstanceMembers).SetValue(tracking, false);
+            typeof(ControllerTracking).GetField("rightControllerRegistered", InstanceMembers).SetValue(tracking, false);
+            Tick(1.1f);
+
+            Assert.AreEqual(2, ActiveInputIds().Count);
+        }
+
+        [Test]
+        public void ASecondSessionHoldsOnlyTheControllersItHas()
+        {
+            BeginSession();
             EndSession();
+            validControllers.Remove(XRNode.LeftHand);
 
             BeginSession();
 
-            CollectionAssert.AreEquivalent(firstIds, ActiveInputIds());
-            Assert.AreEqual(2, firstIds.Count);
+            Assert.AreEqual(1, ActiveInputIds().Count);
+            Assert.AreEqual(0, ManifestEntries(Left));
+            Assert.AreEqual(1, ManifestEntries(Right));
+        }
+
+        [Test]
+        public void TheRegisteredEventWaitsForBothControllers()
+        {
+            int raised = 0;
+            System.Action onRegistered = () => raised++;
+            ControllerTracking.OnControllerRegistered += onRegistered;
+            try
+            {
+                validControllers.Remove(XRNode.LeftHand);
+                BeginSession();
+                Assert.AreEqual(0, raised);
+
+                validControllers.Add(XRNode.LeftHand);
+                Tick(1.1f);
+                Tick(1.1f);
+                Assert.AreEqual(1, raised);
+            }
+            finally
+            {
+                ControllerTracking.OnControllerRegistered -= onRegistered;
+            }
         }
 
         [Test]
@@ -196,6 +234,34 @@ namespace Cognitive3D.Tests
             Assert.AreEqual(true, SessionProperty("c3d.device.controllerinputs.enabled"));
             Assert.That(ButtonStates("RightLastFrameButtonStates"), Is.Not.Empty);
             Assert.That(ButtonStates("LeftLastFrameButtonStates"), Is.Empty);
+        }
+
+        [Test]
+        public void AControllerThatAppearsLaterLeavesTheOtherControllersButtonStates()
+        {
+            inputTracker = host.AddComponent<ControllerInputTracker>();
+            validControllers.Remove(XRNode.LeftHand);
+            BeginSession();
+            var rightStates = ButtonStates("RightLastFrameButtonStates");
+
+            validControllers.Add(XRNode.LeftHand);
+            Tick(1.1f);
+
+            Assert.That(ButtonStates("LeftLastFrameButtonStates"), Is.Not.Empty);
+            Assert.AreSame(rightStates, ButtonStates("RightLastFrameButtonStates"));
+        }
+
+        [Test]
+        public void InputsAreNotReportedInASessionWithNoController()
+        {
+            inputTracker = host.AddComponent<ControllerInputTracker>();
+            BeginSession();
+            EndSession();
+            validControllers.Clear();
+
+            BeginSession();
+
+            Assert.IsNull(SessionProperty("c3d.device.controllerinputs.enabled"));
         }
 
         [Test]

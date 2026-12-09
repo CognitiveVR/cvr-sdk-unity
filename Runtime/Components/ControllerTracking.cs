@@ -85,9 +85,11 @@ namespace Cognitive3D.Components
         bool rightControllerLostTracking;
 
         /// <summary>
-        /// Event triggered each time a controller is registered as a dynamic
+        /// Event triggered when controllers are registered as dynamics
         /// </summary>
         public static event System.Action OnControllerRegistered;
+
+        internal static event System.Action OnAnyControllerRegistered;
 
         /// <summary>
         /// Flags to track whether the left controller has been registered
@@ -178,7 +180,11 @@ namespace Cognitive3D.Components
 
             if (!registered) { return; }
 
-            OnControllerRegistered?.Invoke();
+            OnAnyControllerRegistered?.Invoke();
+            if (leftControllerRegistered && rightControllerRegistered)
+            {
+                OnControllerRegistered?.Invoke();
+            }
 
             // If hand tracking is enabled, update the input state based on the current tracked device
             // Otherwise, set the controllers' enabled state to true by specifying the input type as Controller

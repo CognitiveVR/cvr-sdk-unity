@@ -473,7 +473,7 @@ namespace Cognitive3D
             }
         }
 
-        // reuses the entry for the same mesh and hand, so a controller keeps its id across sessions
+        // reuses the entry for the same mesh and hand, so registering again does not add a second one
         static DynamicData AddOrUpdateInput(DynamicData data, Vector3 pos, Quaternion rot)
         {
             for (int i = 0; i < ActiveInputsArray.Length; i++)
@@ -502,14 +502,6 @@ namespace Cognitive3D
             Array.Resize<DynamicData>(ref ActiveInputsArray, ActiveInputsArray.Length * 2);
             ActiveInputsArray[nextFreeIndex] = data;
             return data;
-        }
-
-        internal static DynamicData GetInputDynamicData(InputUtil.InputType type, bool isRight)
-        {
-            if (TryGetInputDynamicData(type, isRight, out DynamicData data)) { return data; }
-
-            Util.logError($"No DynamicData found for type {type.ToString()} and isRight {isRight.ToString()}");
-            return new DynamicData(); // Return empty DynamicData if no matching dynamic data is found
         }
 
         internal static bool TryGetInputDynamicData(InputUtil.InputType type, bool isRight, out DynamicData data)
@@ -685,7 +677,7 @@ namespace Cognitive3D
 
         internal static void RecordControllerEvent(bool isRight, List<ButtonState> changedInputs)
         {
-            var controller = GetInputDynamicData(InputUtil.InputType.Controller, isRight);
+            TryGetInputDynamicData(InputUtil.InputType.Controller, isRight, out DynamicData controller);
 
             if (!String.IsNullOrEmpty(controller.Id))
             {
