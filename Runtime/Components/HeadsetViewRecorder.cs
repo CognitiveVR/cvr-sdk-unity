@@ -94,6 +94,7 @@ namespace Cognitive3D.Components
         internal void Begin()
         {
             if (active) { return; }
+            enabledProperty = null;
 #if XRPF
             if (!XRPF.PrivacyFramework.Agreement.IsAgreementComplete || !XRPF.PrivacyFramework.Agreement.IsSpatialDataAllowed)
             {
@@ -253,9 +254,10 @@ namespace Cognitive3D.Components
             plugin.StopCapture();
         }
 
+        // true once capture has run in the session; a later stop does not clear it
         void SetEnabledProperty(bool value)
         {
-            if (enabledProperty == value) { return; }
+            if (enabledProperty == true || enabledProperty == value) { return; }
             enabledProperty = value;
             Cognitive3D_Manager.SetSessionProperty(EnabledProperty, value);
         }

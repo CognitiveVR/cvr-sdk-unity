@@ -144,6 +144,36 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
+        public void PropertyStaysTrueOnceCaptureHasRun()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+
+            recorder.Pause(true);
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+            plugin.StartResult = false;
+            recorder.Pause(false);
+            recorder.End();
+
+            Assert.AreEqual(true, recorder.EnabledPropertyValue);
+        }
+
+        [Test]
+        public void PropertyStartsFalseInTheNextSession()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+            recorder.End();
+
+            plugin.Capturing = false;
+            recorder.Begin();
+
+            Assert.AreEqual(false, recorder.EnabledPropertyValue);
+        }
+
+        [Test]
         public void PosesAreSentInBatchesOfSevenFloats()
         {
             recorder.Begin();
