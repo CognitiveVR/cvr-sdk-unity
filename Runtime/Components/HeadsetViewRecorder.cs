@@ -18,6 +18,8 @@ namespace Cognitive3D.Components
         internal const string EnabledProperty = "c3d.device.headset_view.enabled";
         internal const string ReportEventName = "c3d.headset_view.report";
         internal const string ConsentPending = "consent_pending";
+        internal const string RefusedByPrivacy = "privacy_refused";
+        internal const string RefusedByPreference = "preference_off";
         internal const int PoseFloats = 7;
         internal const int PoseBatchSize = 32;
         internal const float PoseFlushSeconds = 0.1f;
@@ -39,6 +41,7 @@ namespace Cognitive3D.Components
         string sessionId;
         bool active;
         bool turnedOff;
+        string refusedReason;
         bool capturing;
         string refusalReason = string.Empty;
         bool resumeAfterPause;
@@ -52,7 +55,7 @@ namespace Cognitive3D.Components
         /// <summary>Whether capture is running, as of the last state poll (twice a second).</summary>
         public bool IsRecording { get { return plugin != null && capturing; } }
         /// <summary>Why capture is not running, such as consent_denied or disabled; empty while it runs.</summary>
-        public string RefusalReason { get { return refusalReason; } }
+        public string RefusalReason { get { return refusedReason ?? refusalReason; } }
         internal bool IsActive { get { return active; } }
         internal bool? EnabledPropertyValue { get { return enabledProperty; } }
 
@@ -105,26 +108,27 @@ namespace Cognitive3D.Components
 #if XRPF
             if (!XRPF.PrivacyFramework.Agreement.IsAgreementComplete || !XRPF.PrivacyFramework.Agreement.IsSpatialDataAllowed)
             {
-                Refuse();
+                Refuse(RefusedByPrivacy);
                 return;
             }
 #endif
 #if XRPF_ROOM_CAPTURE
             if (!XRPF.PrivacyFramework.Agreement.IsRoomCaptureDataAllowed)
             {
-                Refuse();
+                Refuse(RefusedByPrivacy);
                 return;
             }
 #endif
             if (!Cognitive3D_Preferences.Instance.RecordHeadsetView)
             {
                 Util.logWarning("HeadsetViewRecorder: Record Headset View is off in the Cognitive3D preferences");
-                Refuse();
+                Refuse(RefusedByPreference);
                 return;
             }
 
             plugin = CreatePlugin();
             if (plugin == null) { return; }
+            refusedReason = null;
 
             try
             {
@@ -133,6 +137,8 @@ namespace Cognitive3D.Components
                     RawApplicationKey(CognitiveStatics.ApplicationKey), Cognitive3D_Manager.SDK_VERSION);
                 plugin.SetCameraId(cameraId);
                 plugin.SetEnabled(!turnedOff);
+                // reading the report clears the plugin's count of frames outside a session, so the gap before this one is not reported
+                plugin.Report(sessionId);
                 plugin.BeginSession(sessionId, Cognitive3D_Manager.DeviceId, Cognitive3D_Manager.TrackingSceneId,
                     Cognitive3D_Manager.TrackingSceneVersionNumber, (long)(Cognitive3D_Manager.SessionTimeStamp * 1000));
                 active = true;
@@ -155,7 +161,7 @@ namespace Cognitive3D.Components
         public void SetRecording(bool on)
         {
             turnedOff = !on;
-            if (plugin == null) { return; }
+            if (plugin == null || (on && refusedReason != null)) { return; }
             if (on)
             {
                 plugin.SetEnabled(true);
@@ -255,7 +261,7 @@ namespace Cognitive3D.Components
                 capturing = false;
                 if (active) { SetEnabledProperty(false); }
             }
-            else if (resumeAfterPause)
+            else if (resumeAfterPause && refusedReason == null)
             {
                 resumeAfterPause = false;
                 StartCapture();
@@ -281,8 +287,10 @@ namespace Cognitive3D.Components
             }
         }
 
-        void Refuse()
+        void Refuse(string reason)
         {
+            refusedReason = reason;
+            resumeAfterPause = false;
             Stop();
             SetEnabledProperty(false);
         }

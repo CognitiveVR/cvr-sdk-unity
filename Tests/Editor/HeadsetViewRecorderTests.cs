@@ -95,12 +95,13 @@ namespace Cognitive3D.Tests
             recorder.captureHeight = 721;
             recorder.Begin();
 
-            Assert.AreEqual(5, plugin.Calls.Count);
+            Assert.AreEqual(6, plugin.Calls.Count);
             StringAssert.StartsWith("configure ", plugin.Calls[0]);
             Assert.AreEqual("camera headset_view", plugin.Calls[1]);
             Assert.AreEqual("enabled True", plugin.Calls[2]);
-            StringAssert.StartsWith("begin ", plugin.Calls[3]);
-            Assert.AreEqual("start 1280x720", plugin.Calls[4]);
+            StringAssert.StartsWith("report ", plugin.Calls[3]);
+            StringAssert.StartsWith("begin ", plugin.Calls[4]);
+            Assert.AreEqual("start 1280x720", plugin.Calls[5]);
             Assert.IsTrue(recorder.IsActive);
         }
 
@@ -285,7 +286,7 @@ namespace Cognitive3D.Tests
         public void EndSendsPosesEndsThenReportsAndKeepsCapturing()
         {
             recorder.Begin();
-            string session = plugin.Calls[3].Substring("begin ".Length);
+            string session = plugin.Calls[4].Substring("begin ".Length);
             recorder.Tick(0.01f, hmd.transform);
             plugin.Calls.Clear();
 
@@ -310,7 +311,7 @@ namespace Cognitive3D.Tests
             recorder.Begin();
 
             Assert.AreEqual("enabled True", plugin.Calls[2]);
-            StringAssert.StartsWith("begin ", plugin.Calls[3]);
+            StringAssert.StartsWith("begin ", plugin.Calls[4]);
             Assert.IsTrue(plugin.Capturing);
             Assert.IsFalse(plugin.Calls.Contains("stop"));
         }
@@ -343,6 +344,62 @@ namespace Cognitive3D.Tests
 
             CollectionAssert.AreEqual(new[] { "stop" }, plugin.Calls);
             Assert.IsFalse(recorder.IsRecording);
+        }
+
+        [Test]
+        public void ARefusedSessionCannotBeTurnedOn()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.End();
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = false;
+            recorder.Begin();
+            plugin.Calls.Clear();
+
+            recorder.SetRecording(true);
+
+            Assert.IsEmpty(plugin.Calls);
+            Assert.AreEqual(HeadsetViewRecorder.RefusedByPreference, recorder.RefusalReason);
+        }
+
+        [Test]
+        public void ARefusedSessionDoesNotResumeAfterAPause()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.End();
+            recorder.Pause(true);
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = false;
+            recorder.Begin();
+            plugin.Calls.Clear();
+
+            recorder.Pause(false);
+
+            Assert.IsEmpty(plugin.Calls);
+        }
+
+        [Test]
+        public void AnAcceptedSessionClearsTheRefusal()
+        {
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = false;
+            recorder.Begin();
+            Assert.AreEqual(HeadsetViewRecorder.RefusedByPreference, recorder.RefusalReason);
+
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = true;
+            recorder.Begin();
+
+            Assert.AreEqual(string.Empty, recorder.RefusalReason);
+            Assert.AreEqual("start 1280x720", plugin.Calls.Last());
+        }
+
+        [Test]
+        public void TheGapBeforeASessionIsNotReported()
+        {
+            recorder.Begin();
+
+            int report = plugin.Calls.FindIndex(call => call.StartsWith("report "));
+            int begin = plugin.Calls.FindIndex(call => call.StartsWith("begin "));
+            Assert.IsTrue(report >= 0 && report < begin);
         }
 
         [Test]
