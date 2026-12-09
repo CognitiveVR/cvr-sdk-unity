@@ -52,3 +52,4 @@ CognitiveVRUnity/Assets/CognitiveVR/Resources/CognitiveVR_Preferences.asset.meta
 
 # Claude
 .claude/
+.env*
