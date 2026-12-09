@@ -75,6 +75,7 @@ namespace Cognitive3D.Tests
             Cognitive3D_Preferences.Instance.RecordHeadsetView = originalPreference;
             HeadsetViewRecorder.CreatePlugin = originalCreatePlugin;
             HeadsetViewRecorder.SendEvent = originalSendEvent;
+            Cognitive3D.Serialization.SharedCore.Reset();
         }
 
         [Test]
@@ -491,6 +492,70 @@ namespace Cognitive3D.Tests
             Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("uses-permission").Count);
             Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("activity").Count);
             Assert.AreEqual(0, manifest.DocumentElement.GetElementsByTagName("service").Count);
+        }
+
+        [Test]
+        public void ANextSessionSendsTrueAndNeverFalseWhileCaptureKeepsRunning()
+        {
+            StartCoreSession();
+            recorder.Begin();
+            plugin.Capturing = true;
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+            recorder.End();
+            StartCoreSession();
+
+            recorder.Begin();
+            var sentAtBegin = PostedProperty();
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+            var sentWhileCapturing = PostedProperty();
+            recorder.End();
+
+            Assert.IsNull(sentAtBegin);
+            Assert.AreEqual(true, sentWhileCapturing);
+            Assert.IsNull(PostedProperty());
+        }
+
+        [Test]
+        public void ASessionWhereCaptureNeverRunsSendsFalseAtItsEnd()
+        {
+            StartCoreSession();
+            recorder.Begin();
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, hmd.transform);
+            Assert.IsNull(PostedProperty());
+
+            recorder.End();
+
+            Assert.AreEqual(false, PostedProperty());
+        }
+
+        [Test]
+        public void ARefusedSessionSendsFalseAtOnce()
+        {
+            StartCoreSession();
+            Cognitive3D_Preferences.Instance.RecordHeadsetView = false;
+
+            recorder.Begin();
+
+            Assert.AreEqual(false, PostedProperty());
+        }
+
+        static void StartCoreSession()
+        {
+            Cognitive3D.Serialization.SharedCore.Reset();
+            typeof(Cognitive3D.Serialization.SharedCore).GetField("IsInitialized",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                .SetValue(null, true);
+        }
+
+        // the value of the property in the session's next post, as SharedCore would send it
+        static object PostedProperty()
+        {
+            object value = null;
+            foreach (var kvp in Cognitive3D.Serialization.SharedCore.GetNewSessionProperties(true))
+            {
+                if (kvp.Key == HeadsetViewRecorder.EnabledProperty) { value = kvp.Value; }
+            }
+            return value;
         }
     }
 }

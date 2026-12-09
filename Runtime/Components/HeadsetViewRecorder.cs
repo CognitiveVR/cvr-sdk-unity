@@ -150,7 +150,7 @@ namespace Cognitive3D.Components
             catch (Exception e)
             {
                 Util.logError("HeadsetViewRecorder: could not start - " + e.Message);
-                SetEnabledProperty(false);
+                if (active) { SetEnabledProperty(false); } else { SendEnabledPropertyOff(); }
             }
         }
 
@@ -274,6 +274,7 @@ namespace Cognitive3D.Components
             Cognitive3D_Manager.OnPreSessionEnd -= End;
             Cognitive3D_Manager.OnLevelLoaded -= OnLevelLoaded;
             active = false;
+            if (enabledProperty != true) { SendEnabledPropertyOff(); }
             try
             {
                 // capture keeps running into the next session, so the wearer is not asked to consent again
@@ -292,7 +293,7 @@ namespace Cognitive3D.Components
             refusedReason = reason;
             resumeAfterPause = false;
             Stop();
-            SetEnabledProperty(false);
+            SendEnabledPropertyOff();
         }
 
         internal void Stop()
@@ -303,12 +304,19 @@ namespace Cognitive3D.Components
             capturing = false;
         }
 
-        // true once capture has run in the session; a later stop does not clear it
+        // true once capture has run in the session; a later stop does not clear it.
+        // false is sent only when the session can no longer turn true: posts can reach the server out of order.
         void SetEnabledProperty(bool value)
         {
             if (enabledProperty == true || enabledProperty == value) { return; }
             enabledProperty = value;
-            Cognitive3D_Manager.SetSessionProperty(EnabledProperty, value);
+            if (value) { Cognitive3D_Manager.SetSessionProperty(EnabledProperty, true); }
+        }
+
+        void SendEnabledPropertyOff()
+        {
+            enabledProperty = false;
+            Cognitive3D_Manager.SetSessionProperty(EnabledProperty, false);
         }
 
         internal static int Even(int size)
