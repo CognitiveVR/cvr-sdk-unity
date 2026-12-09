@@ -9,8 +9,10 @@ namespace Cognitive3D.Components
     /// Records what the headset shows as camera video for the session, through the Android plugin's
     /// screen capture. Needs Record Headset View turned on in the Cognitive3D preferences, Android 10
     /// or later, and the wearer's acceptance of the platform's screen-capture prompt.
-    /// Sets the session property c3d.device.headset_view.enabled: true if capture ran in the session, false if it
-    /// did not; missing (not recorded) when a session that never captured did not end cleanly.
+    /// On Android, sets the session property c3d.device.headset_view.enabled to true once capture has been seen running
+    /// in the session, and to false when the session is refused or ends without it. The property can be missing (not
+    /// recorded) when the value was never sent: the recorder did not start, the session did not end cleanly, or it
+    /// ended in a scene with no scene id.
     /// </summary>
     [RequireComponent(typeof(AndroidPlugin))]
     [DisallowMultipleComponent]
