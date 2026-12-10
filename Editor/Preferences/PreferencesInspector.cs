@@ -66,6 +66,10 @@ namespace Cognitive3D
             EditorGUI.EndDisabledGroup();
 
             EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Headset View", EditorStyles.boldLabel);
+            p.RecordHeadsetView = EditorGUILayout.Toggle(new GUIContent("Record Headset View", "Lets the HeadsetViewRecorder component record what the headset shows on Android 10 or later. Adds a screen-capture service, its consent activity and the foreground service permissions to the Android manifest"), p.RecordHeadsetView);
+
+            EditorGUILayout.Space();
             EditorGUILayout.LabelField("Sending Data Batches", EditorStyles.boldLabel);
 
             p.AutomaticSendTimer = EditorGUILayout.IntField(new GUIContent("Automatic Send Timer", "The time (in seconds) to automatically send any outstanding Data"), p.AutomaticSendTimer);
