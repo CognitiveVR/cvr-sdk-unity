@@ -117,11 +117,20 @@ namespace Cognitive3D.Tests
         }
 
         [Test]
-        public void ApplicationKeyIsSentWithoutItsScheme()
+        public void ApplicationKeyIsSentAsTheWholeAuthorizationValue()
         {
-            Assert.AreEqual("abc", HeadsetViewRecorder.RawApplicationKey("APIKEY:DATA abc"));
-            Assert.AreEqual("abc", HeadsetViewRecorder.RawApplicationKey("abc"));
-            Assert.AreEqual(string.Empty, HeadsetViewRecorder.RawApplicationKey(null));
+            string original = CognitiveStatics.ApplicationKey;
+            try
+            {
+                CognitiveStatics.ApplicationKey = "APIKEY:DATA abc";
+                recorder.Begin();
+
+                StringAssert.EndsWith(" APIKEY:DATA abc", plugin.Calls[0]);
+            }
+            finally
+            {
+                CognitiveStatics.ApplicationKey = original;
+            }
         }
 
         [Test]

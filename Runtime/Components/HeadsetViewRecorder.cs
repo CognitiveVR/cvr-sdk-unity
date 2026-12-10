@@ -28,7 +28,6 @@ namespace Cognitive3D.Components
         internal const int PoseBatchSize = 32;
         internal const float PoseFlushSeconds = 0.1f;
         internal const float StatePollSeconds = 0.5f;
-        const string KeyScheme = "APIKEY:DATA ";
         const int MaxErrorLength = 256;
 
         [Tooltip("The camera name the video is shown under in Session Replay")]
@@ -155,7 +154,7 @@ namespace Cognitive3D.Components
             {
                 sessionId = Cognitive3D_Manager.SessionID;
                 plugin.Configure(Cognitive3D_Preferences.Instance.Protocol + "://" + Cognitive3D_Preferences.Instance.Gateway,
-                    RawApplicationKey(CognitiveStatics.ApplicationKey), Cognitive3D_Manager.SDK_VERSION);
+                    CognitiveStatics.ApplicationKey, Cognitive3D_Manager.SDK_VERSION);
                 plugin.SetCameraId(cameraId);
                 plugin.SetEnabled(!turnedOff);
                 // reading the report clears the plugin's count of frames outside a session, so the gap before this one is not reported
@@ -370,12 +369,6 @@ namespace Cognitive3D.Components
         internal static int Even(int size)
         {
             return Mathf.Max(2, size - (size & 1));
-        }
-
-        internal static string RawApplicationKey(string header)
-        {
-            if (string.IsNullOrEmpty(header)) { return string.Empty; }
-            return header.StartsWith(KeyScheme, StringComparison.Ordinal) ? header.Substring(KeyScheme.Length) : header;
         }
 
         static readonly string[] ReportFields = { "chunks_made", "chunks_sent", "chunks_failed", "chunks_evicted", "chunks_waiting", "frames_outside_session" };
