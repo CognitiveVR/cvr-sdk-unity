@@ -22,7 +22,8 @@ namespace Cognitive3D
 
         public void OnPostGenerateGradleAndroidProject(string path)
         {
-            // Unity can reuse the generated manifest across builds, so entries from an earlier build are removed when the feature is off
+            // Unity can reuse the generated manifest across builds, so entries from an earlier build are removed when the feature is off.
+            // Permissions are left: the app may declare them for its own services.
             string manifestPath = path + "/src/main/AndroidManifest.xml";
             var manifest = new XmlDocument();
             manifest.Load(manifestPath);
@@ -39,12 +40,7 @@ namespace Cognitive3D
 
         public static void RemoveEntries(XmlDocument manifest)
         {
-            XmlElement root = manifest.DocumentElement;
-            foreach (string permission in Permissions)
-            {
-                Remove(FindByName(root, "uses-permission", permission));
-            }
-            XmlElement application = root["application"];
+            XmlElement application = manifest.DocumentElement["application"];
             if (application == null) { return; }
             Remove(FindByName(application, "activity", ConsentActivity));
             Remove(FindByName(application, "service", CaptureService));

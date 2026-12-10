@@ -26,14 +26,22 @@ namespace Cognitive3D.Tests
             public void BeginSession(string id, string deviceId, string sceneId, int sceneVersion, long startMilliseconds) { Calls.Add("begin " + id); }
             public void EndSession(string id, long endMilliseconds) { Calls.Add("end " + id); }
             public void SetScene(string sessionId, string sceneId, int sceneVersion, long atMilliseconds) { Calls.Add("scene " + sceneId + " " + sceneVersion); }
+            public bool ThrowOnPoses;
+            public bool ThrowOnIsCapturing;
+
             public void AddPoses(long[] times, float[] poses, int count)
             {
+                if (ThrowOnPoses) { ThrowOnPoses = false; throw new System.InvalidOperationException("addPoses"); }
                 Calls.Add("poses " + count);
                 PoseBatches.Add(poses.Take(count * HeadsetViewRecorder.PoseFloats).ToArray());
             }
             public bool StartCapture(int width, int height) { Calls.Add("start " + width + "x" + height); return StartResult; }
             public void StopCapture() { Calls.Add("stop"); Capturing = false; }
-            public bool IsCapturing() { return Capturing; }
+            public bool IsCapturing()
+            {
+                if (ThrowOnIsCapturing) { throw new System.InvalidOperationException("isCapturing"); }
+                return Capturing;
+            }
             public string GetRefusalReason() { return Refusal; }
             public string GetLastError() { return LastError; }
             public string Report(string sessionId) { Calls.Add("report " + sessionId); return ReportValue; }
@@ -70,6 +78,8 @@ namespace Cognitive3D.Tests
         public void TearDown()
         {
             recorder.End();
+            recorder.Release();
+            SetTrackingScene(null);
             Object.DestroyImmediate(host);
             Object.DestroyImmediate(hmd);
             Cognitive3D_Preferences.Instance.RecordHeadsetView = originalPreference;
@@ -489,9 +499,121 @@ namespace Cognitive3D.Tests
             HeadsetViewManifest.AddEntries(manifest);
             HeadsetViewManifest.RemoveEntries(manifest);
 
-            Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("uses-permission").Count);
             Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("activity").Count);
             Assert.AreEqual(0, manifest.DocumentElement.GetElementsByTagName("service").Count);
+        }
+
+        [Test]
+        public void TurningTheFeatureOffKeepsTheAppsOwnForegroundServicePermission()
+        {
+            var manifest = new XmlDocument();
+            manifest.LoadXml("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"><uses-permission android:name=\"android.permission.FOREGROUND_SERVICE\" /><application /></manifest>");
+
+            HeadsetViewManifest.RemoveEntries(manifest);
+
+            Assert.AreEqual(1, manifest.DocumentElement.GetElementsByTagName("uses-permission").Count);
+        }
+
+        [Test]
+        public void ASecondRecorderLeavesTheFirstRecordersCaptureAlone()
+        {
+            recorder.Begin();
+            plugin.Capturing = true;
+            plugin.Calls.Clear();
+            var second = new GameObject("second").AddComponent<HeadsetViewRecorder>();
+            try
+            {
+                second.Begin();
+                second.Release();
+                second.Begin();
+
+                Assert.IsEmpty(plugin.Calls);
+                Assert.IsFalse(second.IsActive);
+                Assert.IsTrue(plugin.Capturing);
+
+                recorder.Release();
+                CollectionAssert.Contains(plugin.Calls, "stop");
+            }
+            finally
+            {
+                Object.DestroyImmediate(second.gameObject);
+            }
+        }
+
+        [Test]
+        public void ATrackingSceneChangeWithoutALoadEventReachesThePlugin()
+        {
+            recorder.Begin();
+            plugin.Calls.Clear();
+            SetTrackingScene(new Cognitive3D_Preferences.SceneSettings("scene-a", "Assets/scene-a.unity") { SceneId = "scene-a", VersionNumber = 2 });
+
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, null);
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, null);
+
+            CollectionAssert.AreEqual(new[] { "scene scene-a 2" }, plugin.Calls);
+        }
+
+        [Test]
+        public void ALoadEventIsNotSentAgainByThePoll()
+        {
+            recorder.Begin();
+            plugin.Calls.Clear();
+            SetTrackingScene(new Cognitive3D_Preferences.SceneSettings("scene-b", "Assets/scene-b.unity") { SceneId = "scene-b", VersionNumber = 3 });
+
+            recorder.SceneChanged(LoadSceneMode.Single, true, "scene-b", 3);
+            recorder.Tick(HeadsetViewRecorder.StatePollSeconds, null);
+
+            CollectionAssert.AreEqual(new[] { "scene scene-b 3" }, plugin.Calls);
+        }
+
+        [Test]
+        public void ARecorderDestroyedDuringASessionEndsIt()
+        {
+            recorder.Begin();
+            plugin.Calls.Clear();
+
+            recorder.Release();
+
+            Assert.IsFalse(recorder.IsActive);
+            Assert.AreEqual(1, events.Count);
+            Assert.IsTrue(plugin.Calls.Any(call => call.StartsWith("end ")));
+        }
+
+        [Test]
+        public void AFailedPoseBatchDoesNotBreakTheNextOne()
+        {
+            recorder.Begin();
+            plugin.ThrowOnPoses = true;
+            for (int i = 0; i < HeadsetViewRecorder.PoseBatchSize - 1; i++) { recorder.Tick(0f, hmd.transform); }
+            Assert.Throws<System.InvalidOperationException>(() => recorder.Tick(0f, hmd.transform));
+
+            for (int i = 0; i < HeadsetViewRecorder.PoseBatchSize; i++) { recorder.Tick(0f, hmd.transform); }
+
+            CollectionAssert.Contains(plugin.Calls, "poses " + HeadsetViewRecorder.PoseBatchSize);
+        }
+
+        [Test]
+        public void PosesLeftByASessionThatEndedBadlyAreNotSentInTheNext()
+        {
+            recorder.Begin();
+            recorder.Tick(0f, hmd.transform);
+            recorder.Tick(0f, hmd.transform);
+            plugin.ThrowOnIsCapturing = true;
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("could not end"));
+            recorder.End();
+            plugin.ThrowOnIsCapturing = false;
+
+            recorder.Begin();
+            plugin.Calls.Clear();
+            recorder.Tick(0f, hmd.transform);
+            recorder.End();
+
+            CollectionAssert.Contains(plugin.Calls, "poses 1");
+        }
+
+        static void SetTrackingScene(Cognitive3D_Preferences.SceneSettings scene)
+        {
+            typeof(Cognitive3D_Manager).GetProperty("TrackingScene").SetValue(null, scene);
         }
 
         [Test]

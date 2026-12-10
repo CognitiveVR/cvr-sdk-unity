@@ -41,8 +41,13 @@ namespace Cognitive3D.Components
         internal static Func<IHeadsetViewPlugin> CreatePlugin = DefaultPlugin;
         internal static Action<string, Dictionary<string, object>> SendEvent = DefaultSendEvent;
 
+        // the plugin's capture is global to the app, so only one recorder drives it
+        static HeadsetViewRecorder owner;
+
         IHeadsetViewPlugin plugin;
         string sessionId;
+        string sceneId;
+        int sceneVersion;
         bool active;
         bool turnedOff;
         string refusedReason;
@@ -101,13 +106,23 @@ namespace Cognitive3D.Components
         void OnDestroy()
         {
             AndroidPlugin.OnInstanceCreated -= AndroidPlugin_OnInstanceCreated;
-            Stop();
+            Release();
         }
 #endif
+
+        internal void Release()
+        {
+            if (owner != this) { return; }
+            End();
+            Stop();
+            owner = null;
+        }
 
         internal void Begin()
         {
             if (active) { return; }
+            if (owner != null && owner != this) { return; }
+            owner = this;
             enabledProperty = null;
 #if XRPF
             if (!XRPF.PrivacyFramework.Agreement.IsAgreementComplete || !XRPF.PrivacyFramework.Agreement.IsSpatialDataAllowed)
@@ -134,6 +149,8 @@ namespace Cognitive3D.Components
             if (plugin == null) { return; }
             refusedReason = null;
 
+            poseCount = 0;
+            sinceFlush = 0;
             try
             {
                 sessionId = Cognitive3D_Manager.SessionID;
@@ -143,8 +160,10 @@ namespace Cognitive3D.Components
                 plugin.SetEnabled(!turnedOff);
                 // reading the report clears the plugin's count of frames outside a session, so the gap before this one is not reported
                 plugin.Report(sessionId);
-                plugin.BeginSession(sessionId, Cognitive3D_Manager.DeviceId, Cognitive3D_Manager.TrackingSceneId,
-                    Cognitive3D_Manager.TrackingSceneVersionNumber, (long)(Cognitive3D_Manager.SessionTimeStamp * 1000));
+                sceneId = Cognitive3D_Manager.TrackingSceneId;
+                sceneVersion = Cognitive3D_Manager.TrackingSceneVersionNumber;
+                plugin.BeginSession(sessionId, Cognitive3D_Manager.DeviceId, sceneId, sceneVersion,
+                    (long)(Cognitive3D_Manager.SessionTimeStamp * 1000));
                 active = true;
                 Cognitive3D_Manager.OnPreSessionEnd += End;
                 Cognitive3D_Manager.OnLevelLoaded += OnLevelLoaded;
@@ -199,7 +218,12 @@ namespace Cognitive3D.Components
                 sincePoll = 0;
                 capturing = plugin.IsCapturing();
                 refusalReason = plugin.GetRefusalReason() ?? string.Empty;
-                if (active) { SetEnabledProperty(capturing); }
+                if (active)
+                {
+                    SetEnabledProperty(capturing);
+                    // unloading the tracking scene or SetTrackingScene changes it without raising OnLevelLoaded
+                    FollowTrackingScene(Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber);
+                }
             }
             if (!active) { return; }
 
@@ -229,9 +253,10 @@ namespace Cognitive3D.Components
         void FlushPoses()
         {
             sinceFlush = 0;
-            if (poseCount == 0) { return; }
-            plugin.AddPoses(poseTimes, poses, poseCount);
+            int count = poseCount;
             poseCount = 0;
+            if (count == 0) { return; }
+            plugin.AddPoses(poseTimes, poses, count);
         }
 
         void OnLevelLoaded(Scene scene, LoadSceneMode mode, bool hasSceneId)
@@ -239,18 +264,32 @@ namespace Cognitive3D.Components
             SceneChanged(mode, hasSceneId, Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber);
         }
 
-        internal void SceneChanged(LoadSceneMode mode, bool hasSceneId, string sceneId, int sceneVersion)
+        internal void SceneChanged(LoadSceneMode mode, bool hasSceneId, string newSceneId, int newSceneVersion)
         {
             if (!active) { return; }
             if (hasSceneId)
             {
-                plugin.SetScene(sessionId, sceneId, sceneVersion, (long)Util.TimestampMS());
+                SetScene(newSceneId, newSceneVersion);
             }
             else if (mode == LoadSceneMode.Single)
             {
                 // other streams record nothing for a scene without a scene id, so the video pauses too
-                plugin.SetScene(sessionId, string.Empty, 0, (long)Util.TimestampMS());
+                SetScene(string.Empty, 0);
             }
+        }
+
+        internal void FollowTrackingScene(string trackingSceneId, int trackingSceneVersion)
+        {
+            if (!active) { return; }
+            if (trackingSceneId == sceneId && trackingSceneVersion == sceneVersion) { return; }
+            SetScene(trackingSceneId, trackingSceneVersion);
+        }
+
+        void SetScene(string newSceneId, int newSceneVersion)
+        {
+            sceneId = newSceneId;
+            sceneVersion = newSceneVersion;
+            plugin.SetScene(sessionId, newSceneId, newSceneVersion, (long)Util.TimestampMS());
         }
 
         internal void Pause(bool paused)
