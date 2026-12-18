@@ -6,6 +6,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 using Cognitive3D.Serialization;
 
 namespace Cognitive3D.Tests
@@ -147,6 +148,27 @@ namespace Cognitive3D.Tests
 
             Assert.IsNull(Cognitive3D_Manager.TrackingScene);
             Assert.IsEmpty(nativeCalls);
+        }
+
+        [Test]
+        public void SubscriberThatThrows_DoesNotStopTheChangeOrOtherSubscribers()
+        {
+            TrackScenes(sceneA, sceneB);
+            Action thrower = () => { throw new InvalidOperationException("subscriber failed"); };
+            Cognitive3D_Manager.OnTrackingSceneChanged += thrower;
+            try
+            {
+                LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("subscriber failed"));
+                Unload(sceneA);
+                RunEndOfFrame();
+            }
+            finally
+            {
+                Cognitive3D_Manager.OnTrackingSceneChanged -= thrower;
+            }
+
+            Assert.AreSame(settingsB, Cognitive3D_Manager.TrackingScene);
+            CollectionAssert.AreEqual(new[] { "scene-b 2" }, nativeCalls);
         }
 
         [Test]

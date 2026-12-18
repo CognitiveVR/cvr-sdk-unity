@@ -1081,7 +1081,7 @@ namespace Cognitive3D
             {
                 if (trackingScene == value) { return; }
                 trackingScene = value;
-                OnTrackingSceneChanged?.Invoke();
+                InvokeTrackingSceneChangedEvent();
             }
         }
         static Cognitive3D_Preferences.SceneSettings trackingScene;
@@ -1090,6 +1090,17 @@ namespace Cognitive3D
         /// Called whenever TrackingScene changes, including to null and after an unloaded tracking scene is replaced at end of frame
         /// </summary>
         internal static event Action OnTrackingSceneChanged;
+
+        // A subscriber that throws must not stop the scene load, session begin or session end that changed the tracking scene
+        private static void InvokeTrackingSceneChangedEvent()
+        {
+            if (OnTrackingSceneChanged == null) { return; }
+            foreach (Action subscriber in OnTrackingSceneChanged.GetInvocationList())
+            {
+                try { subscriber(); }
+                catch (Exception e) { Debug.LogException(e); }
+            }
+        }
         /// <summary>
         /// Records the start time of every scene loaded, not just C3D scenes
         /// key: scene path
