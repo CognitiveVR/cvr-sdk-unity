@@ -40,6 +40,10 @@ namespace Cognitive3D
         int lastDataResponse = 0;
 
         const float cacheUploadInterval = 2;
+        //the dashboard rejects these uploads for good. a cached upload that gets one from the dashboard is removed so the uploads behind it can be sent
+        internal static readonly HashSet<int> PermanentRejectionCodes = new HashSet<int> { 400, 404, 410, 413, 422 };
+        //a proxy or captive portal can answer with the same codes; only the dashboard sets cvr-request-time
+        internal static System.Func<UnityWebRequest, bool> IsDashboardResponse = www => !string.IsNullOrEmpty(www.GetResponseHeader("cvr-request-time"));
         const float minRetryDelay = 60;
         const float maxRetryDelay = 240;
 
@@ -232,8 +236,13 @@ namespace Cognitive3D
             //before this callback is invoked, if headers does not contain cvr-request-time it sets the response code to 404
 
 
-            if (responsecode == 200)
+            bool rejected = PermanentRejectionCodes.Contains(responsecode) && IsDashboardResponse(CacheRequest);
+            if (responsecode == 200 || rejected)
             {
+                if (rejected)
+                {
+                    Util.logWarning("Removed a cached upload that the dashboard rejected with response code " + responsecode + ": " + url);
+                }
                 CacheRequest.Dispose();
                 CacheRequest = null;
                 CacheResponseAction = null;
