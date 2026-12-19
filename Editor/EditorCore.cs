@@ -11,6 +11,8 @@ using UnityEditor.SceneManagement;
 //check for sdk updates
 //pre/post build inferfaces
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Editor")]
+
 namespace Cognitive3D
 {
     public enum DisplayKey
@@ -698,6 +700,58 @@ namespace Cognitive3D
             if (sceneSetting == null) return;
             sceneSetting.backendSceneId = string.Empty;
             sceneSetting.VersionId = 0;
+        }
+
+        /// <summary>
+        /// Applies the scene list from UpdateExistingSceneVersions to the scenes already in preferences
+        /// </summary>
+        internal static void ApplyExistingSceneVersions(string text)
+        {
+            var wrappedJson = "{\"scenes\":" + text + "}";
+            var collection = JsonUtility.FromJson<ScenesCollectionList>(wrappedJson);
+
+            if (collection == null || collection.scenes == null)
+            {
+                Util.logWarning("Failed to parse scenes collection from response");
+                return;
+            }
+
+            bool hasUpdates = false;
+            foreach (var sceneSetting in Cognitive3D_Preferences.Instance.sceneSettings)
+            {
+                if (sceneSetting == null || string.IsNullOrEmpty(sceneSetting.SceneId))
+                    continue;
+
+                bool foundOnBackend = false;
+                foreach (var sceneCollection in collection.scenes)
+                {
+                    if (sceneCollection.sdkFacingId == sceneSetting.SceneId)
+                    {
+                        foundOnBackend = true;
+                        var matchingVersion = sceneCollection.GetVersion(sceneSetting.VersionNumber);
+                        if (matchingVersion != null)
+                        {
+                            sceneSetting.VersionId = matchingVersion.id;
+                            sceneSetting.backendSceneId = sceneCollection.id;
+                            hasUpdates = true;
+                        }
+                        break;
+                    }
+                }
+
+                // Scene is not on the current project's backend, clear stale upload state
+                if (!foundOnBackend && HasBackendState(sceneSetting))
+                {
+                    ClearBackendState(sceneSetting);
+                    hasUpdates = true;
+                }
+            }
+
+            if (hasUpdates)
+            {
+                EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
+                AssetDatabase.SaveAssets();
+            }
         }
 
         /// <summary>

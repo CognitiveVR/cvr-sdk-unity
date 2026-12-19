@@ -3,6 +3,7 @@
     "rootNamespace": "",
     "references": [
         "Cognitive3D",
+        "Cognitive3DEditor",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],
