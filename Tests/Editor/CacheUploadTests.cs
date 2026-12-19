@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using NUnit.Framework;
@@ -101,6 +102,24 @@ namespace Cognitive3D.Tests
         public void DroppedCodesAreExactlyThese()
         {
             CollectionAssert.AreEquivalent(new[] { 400, 404, 410, 413, 422 }, NetworkManager.PermanentRejectionCodes);
+        }
+
+        [Test]
+        public void DashboardHeader_IsWhatTellsTheDashboardApart()
+        {
+            Assert.IsTrue(NetworkManager.HasDashboardHeader(new Dictionary<string, string> { { "cvr-request-time", "1734550000" } }));
+            Assert.IsFalse(NetworkManager.HasDashboardHeader(new Dictionary<string, string> { { "Content-Type", "text/html" } }));
+            Assert.IsFalse(NetworkManager.HasDashboardHeader(new Dictionary<string, string>()));
+            Assert.IsFalse(NetworkManager.HasDashboardHeader(null));
+        }
+
+        [Test]
+        public void UnansweredRequest_IsNotFromTheDashboard()
+        {
+            using (var request = new UnityWebRequest(NewerUrl))
+            {
+                Assert.IsFalse(originalDashboardCheck(request));
+            }
         }
 
         [TestCase(400)]
