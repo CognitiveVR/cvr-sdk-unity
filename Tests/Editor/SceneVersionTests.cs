@@ -114,6 +114,19 @@ namespace Cognitive3D.Tests
             Assert.AreEqual(SceneId, scene.SceneId);
         }
 
+        // Replacing resets to version 1; otherwise nothing changes, as before the switch existed.
+        void ExpectNotUploadedOrUnchanged()
+        {
+            if (replaceMissingVersion)
+            {
+                ExpectNotUploaded();
+                return;
+            }
+            Assert.AreEqual(StoredVersionNumber, scene.VersionNumber);
+            Assert.AreEqual(StoredVersionId, scene.VersionId);
+            Assert.AreEqual(StoredBackendSceneId, scene.backendSceneId);
+        }
+
         void ExpectVersion(int versionNumber)
         {
             Assert.AreEqual(versionNumber, scene.VersionNumber, "a build would send ?version=" + scene.VersionNumber);
@@ -144,7 +157,7 @@ namespace Cognitive3D.Tests
         {
             LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("Stale Scene"));
             CurrentSceneRefresh(OtherScenesOnly);
-            ExpectSceneMissing(StoredVersionNumber);
+            ExpectNotUploadedOrUnchanged();
         }
 
         [Test]
@@ -221,7 +234,15 @@ namespace Cognitive3D.Tests
         {
             LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("Stale Scene"));
             SceneManagerOpens(SceneList(SceneId));
-            ExpectSceneMissing(StoredVersionNumber);
+            ExpectNotUploadedOrUnchanged();
+        }
+
+        [Test]
+        public void SceneWithNoVersions_AllScenesRefresh_ClearsOrKeepsVersion()
+        {
+            LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("Stale Scene"));
+            AllScenesRefresh(SceneList(SceneId));
+            ExpectNotUploadedOrUnchanged();
         }
 
         // Working projects keep what they have today.

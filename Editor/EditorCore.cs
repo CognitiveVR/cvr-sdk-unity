@@ -644,7 +644,7 @@ namespace Cognitive3D
             bool hasUpdates = false;
             foreach (var sceneSetting in Cognitive3D_Preferences.Instance.sceneSettings)
             {
-                hasUpdates |= ApplySceneFromBackend(sceneSetting, collection, false);
+                hasUpdates |= ApplySceneFromBackend(sceneSetting, collection, false, true);
             }
 
             if (hasUpdates)
@@ -659,8 +659,8 @@ namespace Cognitive3D
 
         /// <summary>
         /// What an editor refresh does with a stored scene version that the developer key's project does not have.
-        /// true replaces it: with version 1 if the project has no version of the scene, otherwise with the latest version.
-        /// false keeps it, so builds keep sending it, and only warns.
+        /// true replaces it: with version 1 if the project has no version of the scene, and with the latest version on the Scene Manager path.
+        /// false keeps it and only warns. Either way, the all-scenes and current-scene refreshes move a missing version to the latest one if the scene has any.
         /// The developer key is shared by every Unity project on the computer and the editor does not check that its project
         /// is the application key's, so replacing can rewrite a version that is right for the application key's project
         /// </summary>
@@ -692,10 +692,11 @@ namespace Cognitive3D
 
         /// <summary>
         /// Sets a scene's version from the developer key's scene list. Uses the stored version if keepStoredVersion
-        /// and the backend has it, otherwise the latest version. Clears the scene's backend state if the
-        /// project has no version of the scene. Returns true if the scene setting changed
+        /// and the backend has it, otherwise the latest version. If the project has no version of the scene, clears the
+        /// scene's backend state when ReplaceMissingSceneVersion, and otherwise clears only its upload ids, and only when
+        /// clearIdsOfMissingScene and the scene is absent from the list. Returns true if the scene setting changed
         /// </summary>
-        internal static bool ApplySceneFromBackend(Cognitive3D_Preferences.SceneSettings sceneSetting, ScenesCollectionList collection, bool keepStoredVersion)
+        internal static bool ApplySceneFromBackend(Cognitive3D_Preferences.SceneSettings sceneSetting, ScenesCollectionList collection, bool keepStoredVersion, bool clearIdsOfMissingScene)
         {
             if (sceneSetting == null || string.IsNullOrEmpty(sceneSetting.SceneId) || collection == null || collection.scenes == null)
                 return false;
@@ -739,6 +740,8 @@ namespace Cognitive3D
                     Debug.LogWarning("Cognitive3D scene \"" + sceneSetting.SceneName + "\" is not on the dashboard for the developer key's project. " +
                         "If the app sends data to that project, the dashboard will reject the scene's session data. Upload the scene with the Scene Manager before you build.");
                 }
+                if (!ReplaceMissingSceneVersion && (sceneCollection != null || !clearIdsOfMissingScene))
+                    return false;
                 bool cleared = !string.IsNullOrEmpty(sceneSetting.backendSceneId) || sceneSetting.VersionId > 0
                     || (ReplaceMissingSceneVersion && sceneSetting.VersionNumber != NotUploadedVersionNumber);
                 ClearBackendState(sceneSetting);
@@ -771,7 +774,7 @@ namespace Cognitive3D
             bool hasUpdates = false;
             foreach (var sceneSetting in Cognitive3D_Preferences.Instance.sceneSettings)
             {
-                hasUpdates |= ApplySceneFromBackend(sceneSetting, collection, true);
+                hasUpdates |= ApplySceneFromBackend(sceneSetting, collection, true, true);
             }
 
             if (hasUpdates)
@@ -833,7 +836,7 @@ namespace Cognitive3D
             //receive and apply scene version data to preferences
             var wrappedJson = $"{{\"scenes\":{text}}}";
             var collection = JsonUtility.FromJson<ScenesCollectionList>(wrappedJson);
-            if (ApplySceneFromBackend(settings, collection, false))
+            if (ApplySceneFromBackend(settings, collection, false, false))
             {
                 EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
                 AssetDatabase.SaveAssets();
