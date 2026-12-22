@@ -105,6 +105,7 @@ namespace Cognitive3D
             sb.AppendLine("Track GPS Location: " + p.TrackGPSLocation);
             sb.AppendLine("GPS Accuracy: " + p.GPSAccuracy);
             sb.AppendLine("Record Floor Position: " + p.RecordFloorPosition);
+            sb.AppendLine("Record Headset View: " + p.RecordHeadsetView);
             
             sb.AppendLine("Automatic Send Timer: " + p.AutomaticSendTimer);
             sb.AppendLine("Gaze Snapshot Batch Size: " + p.GazeSnapshotCount);
