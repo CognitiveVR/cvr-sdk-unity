@@ -11,6 +11,8 @@ using UnityEditor.SceneManagement;
 //check for sdk updates
 //pre/post build inferfaces
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Editor")]
+
 namespace Cognitive3D
 {
     public enum DisplayKey
@@ -642,34 +644,7 @@ namespace Cognitive3D
             bool hasUpdates = false;
             foreach (var sceneSetting in Cognitive3D_Preferences.Instance.sceneSettings)
             {
-                if (sceneSetting == null || string.IsNullOrEmpty(sceneSetting.SceneId))
-                    continue;
-
-                // Find matching scene in the response
-                bool foundOnBackend = false;
-                foreach (var sceneCollection in collection.scenes)
-                {
-                    if (sceneCollection.sdkFacingId == sceneSetting.SceneId)
-                    {
-                        foundOnBackend = true;
-                        var latestVersion = sceneCollection.GetLatestVersion();
-                        if (latestVersion != null)
-                        {
-                            sceneSetting.VersionId = latestVersion.id;
-                            sceneSetting.VersionNumber = latestVersion.versionNumber;
-                            sceneSetting.backendSceneId = sceneCollection.id;
-                            hasUpdates = true;
-                        }
-                        break;
-                    }
-                }
-
-                // Scene is not on the current project's backend, clear stale upload state
-                if (!foundOnBackend && HasBackendState(sceneSetting))
-                {
-                    ClearBackendState(sceneSetting);
-                    hasUpdates = true;
-                }
+                hasUpdates |= ApplySceneFromBackend(sceneSetting, collection, false, true);
             }
 
             if (hasUpdates)
@@ -679,6 +654,18 @@ namespace Cognitive3D
             }
         }
 
+        //an exported scene that is not uploaded yet sends version 1, the version its first upload creates
+        const int NotUploadedVersionNumber = 1;
+
+        /// <summary>
+        /// What an editor refresh does with a stored scene version that the developer key's project does not have.
+        /// true replaces it: with version 1 if the project has no version of the scene, and with the latest version on the Scene Manager path.
+        /// false keeps it and only warns. Either way, the all-scenes and current-scene refreshes move a missing version to the latest one if the scene has any.
+        /// The developer key is shared by every Unity project on the computer and the editor does not check that its project
+        /// is the application key's, so replacing can rewrite a version that is right for the application key's project
+        /// </summary>
+        internal static bool ReplaceMissingSceneVersion = false;
+
         /// <summary>
         /// Returns true if a scene setting carries backend-sourced state that needs
         /// to be cleared when the backend no longer recognizes the scene
@@ -687,17 +674,114 @@ namespace Cognitive3D
         {
             if (sceneSetting == null) return false;
             return !string.IsNullOrEmpty(sceneSetting.backendSceneId)
-                || sceneSetting.VersionId > 0;
+                || sceneSetting.VersionId > 0
+                || sceneSetting.VersionNumber != NotUploadedVersionNumber;
         }
 
         /// <summary>
-        /// Clears backend-sourced fields on a scene setting
+        /// Clears backend-sourced fields on a scene setting. With ReplaceMissingSceneVersion, this leaves it as an exported scene that is not uploaded yet
         /// </summary>
         internal static void ClearBackendState(Cognitive3D_Preferences.SceneSettings sceneSetting)
         {
             if (sceneSetting == null) return;
             sceneSetting.backendSceneId = string.Empty;
             sceneSetting.VersionId = 0;
+            if (ReplaceMissingSceneVersion)
+                sceneSetting.VersionNumber = NotUploadedVersionNumber;
+        }
+
+        /// <summary>
+        /// Sets a scene's version from the developer key's scene list. Uses the stored version if keepStoredVersion
+        /// and the backend has it, otherwise the latest version. If the project has no version of the scene, clears the
+        /// scene's backend state when ReplaceMissingSceneVersion, and otherwise clears only its upload ids, and only when
+        /// clearIdsOfMissingScene and the scene is absent from the list. Returns true if the scene setting changed
+        /// </summary>
+        internal static bool ApplySceneFromBackend(Cognitive3D_Preferences.SceneSettings sceneSetting, ScenesCollectionList collection, bool keepStoredVersion, bool clearIdsOfMissingScene)
+        {
+            if (sceneSetting == null || string.IsNullOrEmpty(sceneSetting.SceneId) || collection == null || collection.scenes == null)
+                return false;
+
+            var sceneCollection = collection.scenes.Find(scene => scene != null && scene.sdkFacingId == sceneSetting.SceneId);
+            SceneVersion version = null;
+            if (sceneCollection != null && sceneCollection.versions != null)
+            {
+                if (keepStoredVersion)
+                    version = sceneCollection.GetVersion(sceneSetting.VersionNumber);
+                if (version == null)
+                {
+                    var latestVersion = sceneCollection.GetLatestVersion();
+                    if (latestVersion != null && keepStoredVersion)
+                    {
+                        if (!ReplaceMissingSceneVersion)
+                        {
+                            Debug.LogWarning("Cognitive3D scene \"" + sceneSetting.SceneName + "\" version " + sceneSetting.VersionNumber +
+                                " is not on the dashboard for the developer key's project. If the app sends data to that project, the dashboard will reject the scene's session data. " +
+                                "Upload the scene with the Scene Manager, or refresh it to version " + latestVersion.versionNumber + ", the latest, before you build.");
+                            return false;
+                        }
+                        Debug.LogWarning("Cognitive3D scene \"" + sceneSetting.SceneName + "\" version " + sceneSetting.VersionNumber +
+                            " is not on the dashboard for this project. Using version " + latestVersion.versionNumber + ", the latest.");
+                    }
+                    version = latestVersion;
+                }
+            }
+
+            if (version == null)
+            {
+                if (!HasBackendState(sceneSetting))
+                    return false;
+                if (ReplaceMissingSceneVersion)
+                {
+                    Debug.LogWarning("Cognitive3D scene \"" + sceneSetting.SceneName + "\" is not on the dashboard for the developer key's project. " +
+                        "Its version is reset to " + NotUploadedVersionNumber + ", the version a first upload creates. Upload the scene with the Scene Manager before you build.");
+                }
+                else
+                {
+                    Debug.LogWarning("Cognitive3D scene \"" + sceneSetting.SceneName + "\" is not on the dashboard for the developer key's project. " +
+                        "If the app sends data to that project, the dashboard will reject the scene's session data. Upload the scene with the Scene Manager before you build.");
+                }
+                if (!ReplaceMissingSceneVersion && (sceneCollection != null || !clearIdsOfMissingScene))
+                    return false;
+                bool cleared = !string.IsNullOrEmpty(sceneSetting.backendSceneId) || sceneSetting.VersionId > 0
+                    || (ReplaceMissingSceneVersion && sceneSetting.VersionNumber != NotUploadedVersionNumber);
+                ClearBackendState(sceneSetting);
+                return cleared;
+            }
+
+            bool changed = sceneSetting.VersionId != version.id
+                || sceneSetting.VersionNumber != version.versionNumber
+                || sceneSetting.backendSceneId != sceneCollection.id;
+            sceneSetting.VersionId = version.id;
+            sceneSetting.VersionNumber = version.versionNumber;
+            sceneSetting.backendSceneId = sceneCollection.id;
+            return changed;
+        }
+
+        /// <summary>
+        /// Applies the scene list from UpdateExistingSceneVersions to the scenes already in preferences, keeping each stored version the backend has
+        /// </summary>
+        internal static void ApplyExistingSceneVersions(string text)
+        {
+            var wrappedJson = "{\"scenes\":" + text + "}";
+            var collection = JsonUtility.FromJson<ScenesCollectionList>(wrappedJson);
+
+            if (collection == null || collection.scenes == null)
+            {
+                Util.logWarning("Failed to parse scenes collection from response");
+                return;
+            }
+
+            bool hasUpdates = false;
+            foreach (var sceneSetting in Cognitive3D_Preferences.Instance.sceneSettings)
+            {
+                hasUpdates |= ApplySceneFromBackend(sceneSetting, collection, true, true);
+            }
+
+            if (hasUpdates)
+            {
+                EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
+                AssetDatabase.SaveAssets();
+            }
         }
 
         /// <summary>
@@ -752,23 +836,10 @@ namespace Cognitive3D
             //receive and apply scene version data to preferences
             var wrappedJson = $"{{\"scenes\":{text}}}";
             var collection = JsonUtility.FromJson<ScenesCollectionList>(wrappedJson);
-            if (collection != null)
+            if (ApplySceneFromBackend(settings, collection, false, false))
             {
-                foreach (var sceneCollection in collection.scenes)
-                {
-                    if (sceneCollection.sdkFacingId == settings.SceneId)
-                    {
-                        var latestVersion = sceneCollection.GetLatestVersion();
-                        if (latestVersion != null)
-                        {
-                            settings.VersionId = latestVersion.id;
-                            settings.VersionNumber = latestVersion.versionNumber;
-                            EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
-                            AssetDatabase.SaveAssets();
-                        }
-                        break;
-                    }
-                }
+                EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
+                AssetDatabase.SaveAssets();
             }
             if (RefreshSceneVersionComplete != null)
             {
