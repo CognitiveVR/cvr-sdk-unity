@@ -11,6 +11,7 @@ using Valve.VR;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3DEditor")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Editor")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Runtime")]
 
 /// <summary>
 /// Initializes Cognitive3D Analytics. Add components to track additional events
