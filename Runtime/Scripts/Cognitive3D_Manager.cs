@@ -1153,6 +1153,7 @@ namespace Cognitive3D
             Util.ResetLogs();
             InvokeEndSessionEvent();
             FlushData();
+            DynamicManager.InputReset();
             CoreInterface.Reset();
             if (NetworkManager != null)
                 NetworkManager.EndSession();
