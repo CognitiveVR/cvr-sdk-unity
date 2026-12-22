@@ -11,6 +11,7 @@ using Valve.VR;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3DEditor")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Editor")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Cognitive3D.Tests.Runtime")]
 
 /// <summary>
 /// Initializes Cognitive3D Analytics. Add components to track additional events
@@ -30,8 +31,8 @@ namespace Cognitive3D
     [DefaultExecutionOrder(-50)]
     public class Cognitive3D_Manager : MonoBehaviour
     {
-        public static readonly string SDK_VERSION = "2.6.1";
-    
+        public static readonly string SDK_VERSION = "2.7.0";
+
         private static Cognitive3D_Manager instance;
         public static Cognitive3D_Manager Instance
         {
@@ -617,15 +618,29 @@ namespace Cognitive3D
             //unloading the active scene
             if (TrackingScene != null && c3dscene == TrackingScene)
             {
-                StartCoroutine(WaitForSceneEventComplete());
+                if (runAtEndOfFrame != null)
+                {
+                    runAtEndOfFrame(ReplaceUnloadedTrackingScene);
+                }
+                else
+                {
+                    StartCoroutine(WaitForSceneEventComplete());
+                }
             }
         }
+
+        // Replaces the end-of-frame wait in tests, which cannot run coroutines in edit mode
+        internal Action<Action> runAtEndOfFrame;
 
         // Waits for scene events to be fully processed before unloading the active scene
         private IEnumerator WaitForSceneEventComplete()
         {
             yield return new WaitForEndOfFrame(); // Wait until the end of frame
+            ReplaceUnloadedTrackingScene();
+        }
 
+        private void ReplaceUnloadedTrackingScene()
+        {
             //use the top scene from the scene list
             if (sceneList.Count > 0)
             {
@@ -1060,7 +1075,33 @@ namespace Cognitive3D
         /// <summary>
         /// The C3D scene (with a SceneId) that session data is recording to
         /// </summary>
-        public static Cognitive3D_Preferences.SceneSettings TrackingScene { get; private set; }
+        public static Cognitive3D_Preferences.SceneSettings TrackingScene
+        {
+            get { return trackingScene; }
+            private set
+            {
+                if (trackingScene == value) { return; }
+                trackingScene = value;
+                InvokeTrackingSceneChangedEvent();
+            }
+        }
+        static Cognitive3D_Preferences.SceneSettings trackingScene;
+
+        /// <summary>
+        /// Called whenever TrackingScene changes, including to null and after an unloaded tracking scene is replaced at end of frame
+        /// </summary>
+        internal static event Action OnTrackingSceneChanged;
+
+        // A subscriber that throws must not stop the scene load, session begin or session end that changed the tracking scene
+        private static void InvokeTrackingSceneChangedEvent()
+        {
+            if (OnTrackingSceneChanged == null) { return; }
+            foreach (Action subscriber in OnTrackingSceneChanged.GetInvocationList())
+            {
+                try { subscriber(); }
+                catch (Exception e) { Debug.LogException(e); }
+            }
+        }
         /// <summary>
         /// Records the start time of every scene loaded, not just C3D scenes
         /// key: scene path
@@ -1153,6 +1194,7 @@ namespace Cognitive3D
             Util.ResetLogs();
             InvokeEndSessionEvent();
             FlushData();
+            DynamicManager.InputReset();
             CoreInterface.Reset();
             if (NetworkManager != null)
                 NetworkManager.EndSession();

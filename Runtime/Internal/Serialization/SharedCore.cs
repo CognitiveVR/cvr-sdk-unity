@@ -2143,15 +2143,28 @@ namespace Cognitive3D.Serialization
         static void InitializeDynamicSnapshotPool()
         {
             //TODO EVENTUALLY replace coroutine with a thread
-            Cognitive3D_Manager.Instance.StartCoroutine(CheckWriteJson());
-            for (int i = 0; i < DynamicThreshold; i++)
+            StopDynamicWriter();
+            dynamicWriter = Cognitive3D_Manager.Instance.StartCoroutine(CheckWriteJson());
+            while (DynamicObjectSnapshot.SnapshotPool.Count < DynamicThreshold)
             {
                 DynamicObjectSnapshot.SnapshotPool.Enqueue(new DynamicObjectSnapshot());
             }
         }
 
+        static Coroutine dynamicWriter;
+
+        static void StopDynamicWriter()
+        {
+            if (dynamicWriter != null && Cognitive3D_Manager.Instance != null)
+            {
+                Cognitive3D_Manager.Instance.StopCoroutine(dynamicWriter);
+            }
+            dynamicWriter = null;
+        }
+
         static void ResetDynamics()
         {
+            StopDynamicWriter();
             DynamicJsonPart = 0;
             ReadyToWriteJson = false;
             InterruptThread = false;

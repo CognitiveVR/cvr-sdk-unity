@@ -50,7 +50,8 @@ namespace Cognitive3D
 
                 LogFileHasContent();
 
-                Cognitive3D_Manager.OnLevelLoaded += SetTrackingScene;
+                NativeTrackingSceneChanged = (sceneId, sceneVersion, eventUrl, gazeUrl) => Instance.Call("onTrackingSceneChanged", sceneId, sceneVersion, eventUrl, gazeUrl);
+                Cognitive3D_Manager.OnTrackingSceneChanged += TrackingSceneChanged;
                 Cognitive3D_Manager.OnPreSessionEnd += OnPreSessionEnd;
             }
             catch (System.Exception e)
@@ -62,7 +63,7 @@ namespace Cognitive3D
 
         private void OnPreSessionEnd()
         {
-            Cognitive3D_Manager.OnLevelLoaded -= SetTrackingScene;
+            Cognitive3D_Manager.OnTrackingSceneChanged -= TrackingSceneChanged;
             Cognitive3D_Manager.OnPreSessionEnd -= OnPreSessionEnd;
         }
 
@@ -113,19 +114,6 @@ namespace Cognitive3D
         {
             AndroidJavaClass unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
             return unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
-        }
-
-        private void SetTrackingScene(Scene scene, LoadSceneMode mode, bool didChangeSceneId)
-        {
-            if (didChangeSceneId)
-            {
-                Instance.Call("onTrackingSceneChanged", 
-                    Cognitive3D_Manager.TrackingSceneId, 
-                    Cognitive3D_Manager.TrackingSceneVersionNumber,
-                    CognitiveStatics.PostEventData(Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber),
-                    CognitiveStatics.PostGazeData(Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber)
-                );
-            }
         }
 
         // Checks for crash logs. If there are no crash logs, file gets deleted.
@@ -253,6 +241,20 @@ namespace Cognitive3D
             Instance.Call("sendEndSessionEvents");
         }
 #endif
+
+        internal static Action<string, int, string, string> NativeTrackingSceneChanged;
+
+        internal static void TrackingSceneChanged()
+        {
+            // the native plugin has no "no scene" state: it keeps posting to the last scene until the next one is set
+            if (Cognitive3D_Manager.TrackingScene == null) { return; }
+            NativeTrackingSceneChanged?.Invoke(
+                Cognitive3D_Manager.TrackingSceneId,
+                Cognitive3D_Manager.TrackingSceneVersionNumber,
+                CognitiveStatics.PostEventData(Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber),
+                CognitiveStatics.PostGazeData(Cognitive3D_Manager.TrackingSceneId, Cognitive3D_Manager.TrackingSceneVersionNumber)
+            );
+        }
 
         public override string GetDescription()
         {

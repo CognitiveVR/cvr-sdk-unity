@@ -1019,51 +1019,7 @@ namespace Cognitive3D
                 return;
             }
 
-            var wrappedJson = "{\"scenes\":" + text + "}";
-            var collection = JsonUtility.FromJson<ScenesCollectionList>(wrappedJson);
-
-            if (collection == null || collection.scenes == null)
-            {
-                Util.logWarning("Failed to parse scenes collection from response");
-                return;
-            }
-
-            bool hasUpdates = false;
-            foreach (var sceneSetting in Cognitive3D_Preferences.Instance.sceneSettings)
-            {
-                if (sceneSetting == null || string.IsNullOrEmpty(sceneSetting.SceneId))
-                    continue;
-
-                bool foundOnBackend = false;
-                foreach (var sceneCollection in collection.scenes)
-                {
-                    if (sceneCollection.sdkFacingId == sceneSetting.SceneId)
-                    {
-                        foundOnBackend = true;
-                        var matchingVersion = sceneCollection.GetVersion(sceneSetting.VersionNumber);
-                        if (matchingVersion != null)
-                        {
-                            sceneSetting.VersionId = matchingVersion.id;
-                            sceneSetting.backendSceneId = sceneCollection.id;
-                            hasUpdates = true;
-                        }
-                        break;
-                    }
-                }
-
-                // Scene is not on the current project's backend, clear stale upload state
-                if (!foundOnBackend && EditorCore.HasBackendState(sceneSetting))
-                {
-                    EditorCore.ClearBackendState(sceneSetting);
-                    hasUpdates = true;
-                }
-            }
-
-            if (hasUpdates)
-            {
-                EditorUtility.SetDirty(Cognitive3D_Preferences.Instance);
-                AssetDatabase.SaveAssets();
-            }
+            EditorCore.ApplyExistingSceneVersions(text);
         }
         #endregion
 
