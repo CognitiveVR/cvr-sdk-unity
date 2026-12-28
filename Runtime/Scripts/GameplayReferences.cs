@@ -70,7 +70,9 @@ namespace Cognitive3D
 #elif C3D_MRTK
                 return Microsoft.MixedReality.Toolkit.CoreServices.InputSystem.EyeGazeProvider.IsEyeTrackingEnabled;
 #elif C3D_VIVEWAVE
-                return Wave.Essence.Eye.EyeManager.Instance.IsEyeTrackingAvailable();
+                //null when the scene has no EyeManager component
+                var eyeManager = Wave.Essence.Eye.EyeManager.Instance;
+                return eyeManager != null && eyeManager.IsEyeTrackingAvailable();
 #elif C3D_OCULUS
 
                 //just check if eye tracking is supported
