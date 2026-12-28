@@ -153,7 +153,14 @@ namespace Cognitive3D
         static Vector3 lastDirection = Vector3.forward;
         static Vector3 GetLookDirection()
         {
-            Wave.Essence.Eye.EyeManager.Instance.GetCombindedEyeDirectionNormalized(out lastDirection);
+            var eyeManager = Wave.Essence.Eye.EyeManager.Instance;
+            if (eyeManager == null)
+            {
+                //no EyeManager component in the scene. use the head direction instead
+                lastDirection = GameplayReferences.HMD.forward;
+                return lastDirection;
+            }
+            eyeManager.GetCombindedEyeDirectionNormalized(out lastDirection);
             lastDirection = GameplayReferences.HMD.transform.parent.TransformDirection(lastDirection);
             return lastDirection;
         }

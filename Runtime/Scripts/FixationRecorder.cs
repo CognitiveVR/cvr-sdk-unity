@@ -653,7 +653,8 @@ namespace Cognitive3D
             Vector3 originPoint;
             Vector3 lastDirection;
             
-            if (Wave.Essence.Eye.EyeManager.Instance.GetCombindedEyeDirectionNormalized(out lastDirection) && Wave.Essence.Eye.EyeManager.Instance.GetCombinedEyeOrigin(out originPoint))
+            var eyeManager = Wave.Essence.Eye.EyeManager.Instance;
+            if (eyeManager != null && eyeManager.GetCombindedEyeDirectionNormalized(out lastDirection) && eyeManager.GetCombinedEyeOrigin(out originPoint))
             {
                 originPoint = GameplayReferences.HMD.transform.parent.TransformPoint(originPoint);
                 lastDirection = GameplayReferences.HMD.transform.parent.TransformDirection(lastDirection);
@@ -669,7 +670,8 @@ namespace Cognitive3D
         bool LeftEyeOpen()
         {
             float leftEyeOpenVal;
-            if (Wave.Essence.Eye.EyeManager.Instance.GetLeftEyeOpenness(out leftEyeOpenVal))
+            var eyeManager = Wave.Essence.Eye.EyeManager.Instance;
+            if (eyeManager != null && eyeManager.GetLeftEyeOpenness(out leftEyeOpenVal))
             {
                 if (leftEyeOpenVal >= 0.5f)
                 {
@@ -681,7 +683,8 @@ namespace Cognitive3D
         bool RightEyeOpen()
         {
             float rightEyeOpenVal;
-            if (Wave.Essence.Eye.EyeManager.Instance.GetRightEyeOpenness(out rightEyeOpenVal))
+            var eyeManager = Wave.Essence.Eye.EyeManager.Instance;
+            if (eyeManager != null && eyeManager.GetRightEyeOpenness(out rightEyeOpenVal))
             {
                 if (rightEyeOpenVal >= 0.5f)
                 {

@@ -393,9 +393,10 @@ namespace Cognitive3D
             InputUtil.TryGetInputDevice(controller, out InputDevice controllerDevice);
             InputUtil.TryGetControllerPosition(controller, out Vector3 pos);
             InputUtil.TryGetControllerRotation(controller, out Quaternion rot);
+            string deviceName = controllerDevice.isValid ? controllerDevice.name : string.Empty;
 
-            var controllerDisplayType = InputUtil.GetControllerPopupName(controllerDevice.name, isRight);
-            var commonDynamicMesh = InputUtil.GetControllerMeshName(controllerDevice.name, isRight);
+            var controllerDisplayType = InputUtil.GetControllerPopupName(deviceName, isRight);
+            var commonDynamicMesh = InputUtil.GetControllerMeshName(deviceName, isRight);
 
             if (controllerDisplayType == InputUtil.ControllerDisplayType.unknown || commonDynamicMesh == InputUtil.CommonDynamicMesh.Unknown)
             {
@@ -403,40 +404,9 @@ namespace Cognitive3D
             }
 
             var registerMeshName = commonDynamicMesh.ToString();
-            var data = new DynamicData(controllerDevice.name, registerId, registerMeshName, pos, rot, 0.01f, 0.1f, 0.1f, InputUtil.InputType.Controller.ToString(), controllerDisplayType.ToString(), isRight);
+            var data = new DynamicData(deviceName, registerId, registerMeshName, pos, rot, 0.01f, 0.1f, 0.1f, InputUtil.InputType.Controller.ToString(), controllerDisplayType.ToString(), isRight);
 
-            bool foundSpot = false;
-            // Check for existing dynamic with same mesh name and controller type
-            // Register controller and set manifest entry properties
-            for (int i = 0; i < ActiveInputsArray.Length; i++)
-            {
-                if (ActiveInputsArray[i].active && 
-                    ActiveInputsArray[i].MeshName == registerMeshName && 
-                    ActiveInputsArray[i].IsRightHand == isRight)
-                {
-                    // Update the existing dynamic data
-                    ActiveInputsArray[i].LastPosition = pos;
-                    ActiveInputsArray[i].LastRotation = rot;
-                    data = ActiveInputsArray[i];// Avoid creating a new dynamic
-                    foundSpot = true;
-                }
-                else if (!ActiveInputsArray[i].active)
-                {
-                    ActiveInputsArray[i] = data;
-                    foundSpot = true;
-                    break;
-                }
-            }
-
-            if (!foundSpot)
-            {
-                Util.logWarning("Dynamic Object Array expanded!");
-
-                int nextFreeIndex = ActiveInputsArray.Length;
-                Array.Resize<DynamicData>(ref ActiveInputsArray, ActiveInputsArray.Length * 2);
-                //just expanded the array. this spot will be empty
-                ActiveInputsArray[nextFreeIndex] = data;
-            }
+            data = AddOrUpdateInput(data, pos, rot);
 
             if (Cognitive3D_Manager.IsInitialized)
             {
@@ -494,38 +464,7 @@ namespace Cognitive3D
             var registerMeshName = commonDynamicMesh.ToString();
             var data = new DynamicData(name, registerId, registerMeshName, pos, rot, 0.01f, 0.1f, 0.1f, InputUtil.InputType.Hand.ToString(), controllerDisplayType.ToString(), isRight);
 
-            bool foundSpot = false;
-            // Check for existing dynamic with same mesh name and controller type
-            // Register hand and set manifest entry properties
-            for (int i = 0; i < ActiveInputsArray.Length; i++)
-            {
-                if (ActiveInputsArray[i].active && 
-                    ActiveInputsArray[i].MeshName == registerMeshName && 
-                    ActiveInputsArray[i].IsRightHand == isRight)
-                {
-                    // Update the existing dynamic data
-                    ActiveInputsArray[i].LastPosition = pos;
-                    ActiveInputsArray[i].LastRotation = rot;
-                    data = ActiveInputsArray[i];// Avoid creating a new dynamic
-                    foundSpot = true;
-                }
-                else if (!ActiveInputsArray[i].active)
-                {
-                    ActiveInputsArray[i] = data;
-                    foundSpot = true;
-                    break;
-                }
-            }
-
-            if (!foundSpot)
-            {
-                Util.logWarning("Dynamic Object Array expanded!");
-
-                int nextFreeIndex = ActiveInputsArray.Length;
-                Array.Resize<DynamicData>(ref ActiveInputsArray, ActiveInputsArray.Length * 2);
-                //just expanded the array. this spot will be empty
-                ActiveInputsArray[nextFreeIndex] = data;
-            }
+            data = AddOrUpdateInput(data, pos, rot);
 
             if (Cognitive3D_Manager.IsInitialized)
             {
@@ -534,7 +473,38 @@ namespace Cognitive3D
             }
         }
 
-        internal static DynamicData GetInputDynamicData(InputUtil.InputType type, bool isRight)
+        // reuses the entry for the same mesh and hand, so registering again does not add a second one
+        static DynamicData AddOrUpdateInput(DynamicData data, Vector3 pos, Quaternion rot)
+        {
+            for (int i = 0; i < ActiveInputsArray.Length; i++)
+            {
+                if (ActiveInputsArray[i].active &&
+                    ActiveInputsArray[i].MeshName == data.MeshName &&
+                    ActiveInputsArray[i].IsRightHand == data.IsRightHand)
+                {
+                    ActiveInputsArray[i].LastPosition = pos;
+                    ActiveInputsArray[i].LastRotation = rot;
+                    return ActiveInputsArray[i];
+                }
+            }
+
+            for (int i = 0; i < ActiveInputsArray.Length; i++)
+            {
+                if (!ActiveInputsArray[i].active)
+                {
+                    ActiveInputsArray[i] = data;
+                    return data;
+                }
+            }
+
+            Util.logWarning("Dynamic Object Array expanded!");
+            int nextFreeIndex = ActiveInputsArray.Length;
+            Array.Resize<DynamicData>(ref ActiveInputsArray, ActiveInputsArray.Length * 2);
+            ActiveInputsArray[nextFreeIndex] = data;
+            return data;
+        }
+
+        internal static bool TryGetInputDynamicData(InputUtil.InputType type, bool isRight, out DynamicData data)
         {
             for (int i = 0; i < ActiveInputsArray.Length; i++)
             {
@@ -542,12 +512,12 @@ namespace Cognitive3D
                     ActiveInputsArray[i].InputType == type.ToString() &&
                     ActiveInputsArray[i].IsRightHand == isRight)
                 {
-                    return ActiveInputsArray[i];
+                    data = ActiveInputsArray[i];
+                    return true;
                 }
             }
-            
-            Util.logError($"No DynamicData found for type {type.ToString()} and isRight {isRight.ToString()}");
-            return new DynamicData(); // Return empty DynamicData if no matching dynamic data is found
+            data = new DynamicData();
+            return false;
         }
 
         internal static void UpdateDynamicInputEnabledState(InputUtil.InputType currentTrackedDevice)
@@ -707,7 +677,7 @@ namespace Cognitive3D
 
         internal static void RecordControllerEvent(bool isRight, List<ButtonState> changedInputs)
         {
-            var controller = GetInputDynamicData(InputUtil.InputType.Controller, isRight);
+            TryGetInputDynamicData(InputUtil.InputType.Controller, isRight, out DynamicData controller);
 
             if (!String.IsNullOrEmpty(controller.Id))
             {
@@ -807,6 +777,18 @@ namespace Cognitive3D
         internal static void InputReset()
         {
             if (!Cognitive3D_Manager.IsInitialized) return;
+            for (int i = 0; i < ActiveInputsArray.Length; i++)
+            {
+                if (!ActiveInputsArray[i].active) { continue; }
+                for (int j = 0; j < DynamicObjectIdArray.Length; j++)
+                {
+                    if (DynamicObjectIdArray[j].Id == ActiveInputsArray[i].Id)
+                    {
+                        DynamicObjectIdArray[j].Used = false;
+                        break;
+                    }
+                }
+            }
             Array.Clear(ActiveInputsArray, 0, ActiveInputsArray.Length);
         }
 #endregion

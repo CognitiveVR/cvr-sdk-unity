@@ -32,7 +32,15 @@ namespace Cognitive3D.Components
 
         protected override void OnSessionBegin()
         {
+#if !C3D_STEAMVR2
+            initializedLeftId = null;
+            initializedRightId = null;
+#endif
+            ControllerTracking.OnControllerRegistered -= Init;
             ControllerTracking.OnControllerRegistered += Init;
+            ControllerTracking.OnAnyControllerRegistered -= Init;
+            ControllerTracking.OnAnyControllerRegistered += Init;
+            if (Cognitive3D_Manager.Instance.autoInitializePlayerSetup) { Init(); }
         }
 
         void Init()
@@ -49,8 +57,9 @@ namespace Cognitive3D.Components
             }
             else
             {
-                LeftHand = DynamicManager.GetInputDynamicData(InputUtil.InputType.Controller, false);
-                RightHand = DynamicManager.GetInputDynamicData(InputUtil.InputType.Controller, true);
+                bool hasLeft = DynamicManager.TryGetInputDynamicData(InputUtil.InputType.Controller, false, out LeftHand);
+                bool hasRight = DynamicManager.TryGetInputDynamicData(InputUtil.InputType.Controller, true, out RightHand);
+                if (!hasLeft && !hasRight) { return; }
 
                 leftHandId = LeftHand.Id;
                 leftControllerDisplay = LeftHand.ControllerType;
@@ -61,6 +70,8 @@ namespace Cognitive3D.Components
 
             Cognitive3D_Manager.SetSessionProperty("c3d.device.controllerinputs.enabled", true);
 #if !C3D_STEAMVR2
+            var previousLeftStates = LeftLastFrameButtonStates;
+            var previousRightStates = RightLastFrameButtonStates;
             LeftLastFrameButtonStates = new Dictionary<string, ButtonState>();
             RightLastFrameButtonStates = new Dictionary<string, ButtonState>();
 
@@ -225,6 +236,12 @@ namespace Cognitive3D.Components
                         Util.logDebug("Unknown Right Controller Type: " + RightHand.Name); break;
                 }
             }
+
+            // a controller already tracked keeps its button states, so a held button is not recorded again
+            if (leftHandId == initializedLeftId) { LeftLastFrameButtonStates = previousLeftStates; }
+            if (rightHandId == initializedRightId) { RightLastFrameButtonStates = previousRightStates; }
+            initializedLeftId = leftHandId;
+            initializedRightId = rightHandId;
 #endif
         }
 
@@ -262,6 +279,7 @@ namespace Cognitive3D.Components
         {
             base.OnDisable();
             ControllerTracking.OnControllerRegistered -= Init;
+            ControllerTracking.OnAnyControllerRegistered -= Init;
 #if C3D_STEAMVR2
             foreach (var action in C3D_ActionSet.allActions)
             {
@@ -452,6 +470,8 @@ namespace Cognitive3D.Components
 
         Dictionary<string, ButtonState> LeftLastFrameButtonStates = new Dictionary<string, ButtonState>();
         Dictionary<string, ButtonState> RightLastFrameButtonStates = new Dictionary<string, ButtonState>();
+        string initializedLeftId;
+        string initializedRightId;
 
         Vector3 LeftJoystickVector;
         Vector3 RightJoystickVector;
