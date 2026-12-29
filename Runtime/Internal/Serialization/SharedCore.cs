@@ -19,10 +19,17 @@ namespace Cognitive3D.Serialization
         static System.Action<Fixation> NewFixation;
         #endregion
 
+        //guards the session properties and the event, gaze and sensor buffers. never held while calling WebPost or an app's ToString,
+        //because app code could be waiting for this lock on another thread
+        static readonly object serializeLock = new object();
+        static int mainThreadId;
+
+        //web requests can only be created on the main thread. data recorded on other threads waits for the next send from the main thread
+        internal static bool IsMainThread { get { return mainThreadId == 0 || Thread.CurrentThread.ManagedThreadId == mainThreadId; } }
 
         internal static void FlushSceneChange(bool copyToCache, bool flushDynamics)
         {
-            if (!IsInitialized) { return; }
+            if (!IsInitialized || !IsMainThread) { return; }
 
             SerializeEvents(copyToCache);
             SerializeGaze(copyToCache);
@@ -34,7 +41,7 @@ namespace Cognitive3D.Serialization
 
         internal static void Flush(bool copyToCache)
         {
-            if (!IsInitialized) { return; }
+            if (!IsInitialized || !IsMainThread) { return; }
 
             SerializeEvents(copyToCache);
             SerializeGaze(copyToCache);
@@ -74,56 +81,63 @@ namespace Cognitive3D.Serialization
         //TODO replace with a struct
         internal static void InitializeSettings(string sessionId, int eventThreshold, int gazeThreshold, int boundaryThreshold, int dynamicThreshold, int sensorThreshold, int fixationThreshold, double sessionTimestamp, string deviceId, System.Action<string, string, bool> webPost, System.Action<string> logAction, string hmdName)
         {
-            DeviceId = deviceId;
-            SessionTimestamp = sessionTimestamp;
-            HMDName = hmdName;
-            SessionId = sessionId;
-
-            EventThreshold = eventThreshold;
-            GazeThreshold = gazeThreshold;
-            BoundaryThreshold = boundaryThreshold;
-            DynamicThreshold = dynamicThreshold;
-            SensorThreshold = sensorThreshold;
-            FixationThreshold = fixationThreshold;
-
-            InitializeDynamicSnapshotPool();
-            InitializeGaze();
-
-            WebPost = webPost;
-            LogAction = logAction;
-
-            IsInitialized = true;
-
-            //apply pre session properties
-            foreach (var kvp in preSessionProperties)
+            lock (serializeLock)
             {
-                SetSessionProperty(kvp.Key, kvp.Value);
+                mainThreadId = Thread.CurrentThread.ManagedThreadId;
+                DeviceId = deviceId;
+                SessionTimestamp = sessionTimestamp;
+                HMDName = hmdName;
+                SessionId = sessionId;
+
+                EventThreshold = eventThreshold;
+                GazeThreshold = gazeThreshold;
+                BoundaryThreshold = boundaryThreshold;
+                DynamicThreshold = dynamicThreshold;
+                SensorThreshold = sensorThreshold;
+                FixationThreshold = fixationThreshold;
+
+                InitializeDynamicSnapshotPool();
+                InitializeGaze();
+
+                WebPost = webPost;
+                LogAction = logAction;
+
+                IsInitialized = true;
+
+                //apply pre session properties
+                foreach (var kvp in preSessionProperties)
+                {
+                    SetSessionProperty(kvp.Key, kvp.Value);
+                }
+                preSessionProperties.Clear();
             }
-            preSessionProperties.Clear();
         }
 
         internal static void Reset()
         {
-            IsInitialized = false;
+            lock (serializeLock)
+            {
+                IsInitialized = false;
 
-            LogAction = null;
-            WebPost = null;
-            SessionId = string.Empty;
-            DeviceId = string.Empty;
-            ParticipantId = string.Empty;
-            SessionTimestamp = 0;
-            LobbyId = string.Empty;
+                LogAction = null;
+                WebPost = null;
+                SessionId = string.Empty;
+                DeviceId = string.Empty;
+                ParticipantId = string.Empty;
+                SessionTimestamp = 0;
+                LobbyId = string.Empty;
 
-            preSessionProperties.Clear();
-            newSessionProperties.Clear();
-            knownSessionProperties.Clear();
+                preSessionProperties.Clear();
+                newSessionProperties.Clear();
+                knownSessionProperties.Clear();
 
-            ResetCustomEvents();
-            ResetGaze();
-            ResetBoundary();
-            ResetDynamics();
-            ResetSensors();
-            ResetFixations();
+                ResetCustomEvents();
+                ResetGaze();
+                ResetBoundary();
+                ResetDynamics();
+                ResetSensors();
+                ResetFixations();
+            }
         }
 
         //used internally for recording session properties set before the session has initialized
@@ -169,107 +183,119 @@ namespace Cognitive3D.Serialization
 
         internal static List<KeyValuePair<string, object>> GetNewSessionProperties(bool clearNewProperties)
         {
-            if (!IsInitialized) { return null; }
-            if (clearNewProperties)
+            lock (serializeLock)
             {
-                if (newSessionProperties.Count > 0)
+                if (!IsInitialized) { return null; }
+                if (clearNewProperties)
                 {
-                    List<KeyValuePair<string, object>> returndict = new List<KeyValuePair<string, object>>(newSessionProperties);
-                    newSessionProperties.Clear();
-                    return returndict;
+                    if (newSessionProperties.Count > 0)
+                    {
+                        List<KeyValuePair<string, object>> returndict = new List<KeyValuePair<string, object>>(newSessionProperties);
+                        newSessionProperties.Clear();
+                        return returndict;
+                    }
+                    else
+                    {
+                        return newSessionProperties;
+                    }
                 }
-                else
-                {
-                    return newSessionProperties;
-                }
+                return newSessionProperties;
             }
-            return newSessionProperties;
         }
 
         internal static List<KeyValuePair<string, object>> GetAllSessionProperties(bool clearNewProperties)
         {
-            if (!IsInitialized) { return null; }
-            if (clearNewProperties)
+            lock (serializeLock)
             {
-                newSessionProperties.Clear();
+                if (!IsInitialized) { return null; }
+                if (clearNewProperties)
+                {
+                    newSessionProperties.Clear();
+                }
+                return knownSessionProperties;
             }
-            return knownSessionProperties;
         }
 
         internal static void SetSessionProperty(string key, object value)
         {
-            if (!IsInitialized)
+            lock (serializeLock)
             {
-                SetPreSessionProperty(key, value);
-                return;
-            }
-            int foundIndex = 0;
-            bool foundKey = false;
-            for (int i = 0; i < knownSessionProperties.Count; i++)
-            {
-                if (knownSessionProperties[i].Key == key)
+                if (!IsInitialized)
                 {
-                    foundKey = true;
-                    foundIndex = i;
-                    break;
-                }
-            }
-
-            if (foundKey) //update value
-            {
-                if (knownSessionProperties[foundIndex].Value == value) //skip setting property if it hasn't actually changed
-                {
+                    SetPreSessionProperty(key, value);
                     return;
                 }
-                else
+                int foundIndex = 0;
+                bool foundKey = false;
+                for (int i = 0; i < knownSessionProperties.Count; i++)
                 {
-                    knownSessionProperties[foundIndex] = new KeyValuePair<string, object>(key, value);
-
-                    bool foundNewSessionPropKey = false;
-                    int foundNewSessionPropIndex = 0;
-                    for (int i = 0; i < newSessionProperties.Count; i++) //add/replace in 'newSessionProperty' (ie dirty value that will be sent with gaze)
+                    if (knownSessionProperties[i].Key == key)
                     {
-                        if (newSessionProperties[i].Key == key)
-                        {
-                            foundNewSessionPropKey = true;
-                            foundNewSessionPropIndex = i;
-                            break;
-                        }
+                        foundKey = true;
+                        foundIndex = i;
+                        break;
                     }
-                    if (foundNewSessionPropKey)
+                }
+
+                if (foundKey) //update value
+                {
+                    if (knownSessionProperties[foundIndex].Value == value) //skip setting property if it hasn't actually changed
                     {
-                        newSessionProperties[foundNewSessionPropIndex] = new KeyValuePair<string, object>(key, value);
+                        return;
                     }
                     else
                     {
-                        newSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                        knownSessionProperties[foundIndex] = new KeyValuePair<string, object>(key, value);
+
+                        bool foundNewSessionPropKey = false;
+                        int foundNewSessionPropIndex = 0;
+                        for (int i = 0; i < newSessionProperties.Count; i++) //add/replace in 'newSessionProperty' (ie dirty value that will be sent with gaze)
+                        {
+                            if (newSessionProperties[i].Key == key)
+                            {
+                                foundNewSessionPropKey = true;
+                                foundNewSessionPropIndex = i;
+                                break;
+                            }
+                        }
+                        if (foundNewSessionPropKey)
+                        {
+                            newSessionProperties[foundNewSessionPropIndex] = new KeyValuePair<string, object>(key, value);
+                        }
+                        else
+                        {
+                            newSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                        }
                     }
                 }
-            }
-            else
-            {
-                knownSessionProperties.Add(new KeyValuePair<string, object>(key, value));
-                newSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                else
+                {
+                    knownSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                    newSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                }
             }
         }
 
         internal static void SetSessionPropertyIfEmpty(string key, object value)
         {
-            if (!IsInitialized)
+            lock (serializeLock)
             {
-                SetPreSessionPropertyIfEmpty(key, value);
-                return;
-            }
-            for (int i = 0; i < knownSessionProperties.Count; i++)
-            {
-                if (knownSessionProperties[i].Key == key)
+                if (!IsInitialized)
                 {
+                    SetPreSessionPropertyIfEmpty(key, value);
                     return;
                 }
-            }
+                for (int i = 0; i < knownSessionProperties.Count; i++)
+                {
+                    if (knownSessionProperties[i].Key == key)
+                    {
+                        return;
+                    }
+                }
 
-            knownSessionProperties.Add(new KeyValuePair<string, object>(key, value));
-            newSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                knownSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+                newSessionProperties.Add(new KeyValuePair<string, object>(key, value));
+            }
         }
 
         internal static void WriteSubscriptionDetailToDict(int index, List<KeyValuePair<string, object>> list)
@@ -284,8 +310,11 @@ namespace Cognitive3D.Serialization
 
         internal static void SetLobbyId(string lobbyid)
         {
-            LobbyId = lobbyid;
-            SetSessionProperty("c3d.multiplayer.lobbyId", lobbyid);
+            lock (serializeLock)
+            {
+                LobbyId = lobbyid;
+                SetSessionProperty("c3d.multiplayer.lobbyId", lobbyid);
+            }
         }
         internal static void SetParticipantId(string participantId)
         {
@@ -298,75 +327,83 @@ namespace Cognitive3D.Serialization
         static int EventJsonPart = 1;
         //used to batch events together
         private static System.Text.StringBuilder eventRequestBuilder = new System.Text.StringBuilder(1024);
-        //used to serialize each event
+        //serialized events waiting to be sent
         private static System.Text.StringBuilder eventBuilder = new System.Text.StringBuilder(1024);
 
         //records object of custom event data to be serialized later
         internal static void RecordCustomEvent(string category, double timestamp, List<KeyValuePair<string, object>> properties, float[] position, string dynamicObjectId = "")
         {
             if (!IsInitialized) { return; }
-            eventBuilder.Append("{");
-            JsonUtil.SetString("name", category, eventBuilder);
-            eventBuilder.Append(",");
-            JsonUtil.SetDouble("time", timestamp, eventBuilder);
+            var builder = new StringBuilder(256);
+            builder.Append("{");
+            JsonUtil.SetString("name", category, builder);
+            builder.Append(",");
+            JsonUtil.SetDouble("time", timestamp, builder);
             if (!string.IsNullOrEmpty(dynamicObjectId))
             {
-                eventBuilder.Append(',');
-                JsonUtil.SetString("dynamicId", dynamicObjectId, eventBuilder);
+                builder.Append(',');
+                JsonUtil.SetString("dynamicId", dynamicObjectId, builder);
             }
-            eventBuilder.Append(",");
-            JsonUtil.SetVector("point", position, eventBuilder);
+            builder.Append(",");
+            JsonUtil.SetVector("point", position, builder);
 
             if (properties != null && properties.Count > 0)
             {
-                eventBuilder.Append(",");
-                eventBuilder.Append("\"properties\":{");
+                builder.Append(",");
+                builder.Append("\"properties\":{");
                 for (int i = 0; i < properties.Count; i++)
                 {
-                    if (i != 0) { eventBuilder.Append(","); }
+                    if (i != 0) { builder.Append(","); }
                     if (properties[i].Value == null)
                     {
-                        JsonUtil.SetNull(properties[i].Key, eventBuilder);
+                        JsonUtil.SetNull(properties[i].Key, builder);
                     }
                     else if (properties[i].Value.GetType() == typeof(string) || properties[i].Value.GetType() == typeof(char))
                     {
-                        JsonUtil.SetString(properties[i].Key, properties[i].Value.ToString(), eventBuilder);
+                        JsonUtil.SetString(properties[i].Key, properties[i].Value.ToString(), builder);
                     }
                     else if (properties[i].Value.GetType() == typeof(float))
                     {
-                        JsonUtil.SetFloat(properties[i].Key, (float)properties[i].Value, eventBuilder);
+                        JsonUtil.SetFloat(properties[i].Key, (float)properties[i].Value, builder);
                     }
                     else if (properties[i].Value.GetType() == typeof(double))
                     {
-                        JsonUtil.SetDouble(properties[i].Key, (double)properties[i].Value, eventBuilder);
+                        JsonUtil.SetDouble(properties[i].Key, (double)properties[i].Value, builder);
                     }
                     else if (properties[i].Value.GetType() == typeof(int))
                     {
-                        JsonUtil.SetInt(properties[i].Key, (int)properties[i].Value, eventBuilder);
+                        JsonUtil.SetInt(properties[i].Key, (int)properties[i].Value, builder);
                     }
                     else if (properties[i].Value.GetType() == typeof(long))
                     {
-                        JsonUtil.SetLong(properties[i].Key, (long)properties[i].Value, eventBuilder);
+                        JsonUtil.SetLong(properties[i].Key, (long)properties[i].Value, builder);
                     }
                     else if (properties[i].Value.GetType() == typeof(bool))
                     {
-                        JsonUtil.SetBool(properties[i].Key, (bool)properties[i].Value, eventBuilder);
+                        JsonUtil.SetBool(properties[i].Key, (bool)properties[i].Value, builder);
                     }
                     else
                     {
-                        JsonUtil.SetObject(properties[i].Key, properties[i].Value, eventBuilder);
+                        JsonUtil.SetObject(properties[i].Key, properties[i].Value, builder);
                     }
                 }
-                eventBuilder.Append("}"); //close properties object
+                builder.Append("}"); //close properties object
             }
 
-            eventBuilder.Append("}"); //close transaction object
-            eventBuilder.Append(",");
+            builder.Append("}"); //close transaction object
+            builder.Append(",");
 
             //moved to core interface
             //CustomEventRecordedEvent(category, new Vector3(position[0], position[1], position[2]), properties, dynamicObjectId, Util.Timestamp(Time.frameCount));
-            CachedEventCount++;
-            if (CachedEventCount >= EventThreshold)
+            bool thresholdReached;
+            lock (serializeLock)
+            {
+                if (!IsInitialized) { return; }
+                eventBuilder.Append(builder.ToString());
+                CachedEventCount++;
+                thresholdReached = CachedEventCount >= EventThreshold;
+            }
+            if (thresholdReached && IsMainThread)
             {
                 SerializeEvents(false);
                 //activate network post
@@ -376,57 +413,61 @@ namespace Cognitive3D.Serialization
 
         static void SerializeEvents(bool writeToCache)
         {
-            if (CachedEventCount == 0) { return; }
-
-            CachedEventCount = 0;
-            //bundle up header stuff and transaction data
-
-            //clear the transaction builder
-            eventRequestBuilder.Length = 0;
-
-            //Cognitive3D.Util.logDebug("package transaction event data " + partCount);
-            //when thresholds are reached, etc
-
-            eventRequestBuilder.Append("{");
-
-            //header
-            JsonUtil.SetString("userid", DeviceId, eventRequestBuilder);
-            eventRequestBuilder.Append(",");
-
-            if (!string.IsNullOrEmpty(LobbyId))
+            string body;
+            lock (serializeLock)
             {
-                JsonUtil.SetString("lobbyId", LobbyId, eventRequestBuilder);
+                if (CachedEventCount == 0) { return; }
+
+                CachedEventCount = 0;
+                //bundle up header stuff and transaction data
+
+                //clear the transaction builder
+                eventRequestBuilder.Length = 0;
+
+                //Cognitive3D.Util.logDebug("package transaction event data " + partCount);
+                //when thresholds are reached, etc
+
+                eventRequestBuilder.Append("{");
+
+                //header
+                JsonUtil.SetString("userid", DeviceId, eventRequestBuilder);
                 eventRequestBuilder.Append(",");
+
+                if (!string.IsNullOrEmpty(LobbyId))
+                {
+                    JsonUtil.SetString("lobbyId", LobbyId, eventRequestBuilder);
+                    eventRequestBuilder.Append(",");
+                }
+
+                JsonUtil.SetDouble("timestamp", SessionTimestamp, eventRequestBuilder);
+                eventRequestBuilder.Append(",");
+                JsonUtil.SetString("sessionid", SessionId, eventRequestBuilder);
+                eventRequestBuilder.Append(",");
+                JsonUtil.SetInt("part", EventJsonPart, eventRequestBuilder);
+                EventJsonPart++;
+                eventRequestBuilder.Append(",");
+
+                JsonUtil.SetString("formatversion", "1.0", eventRequestBuilder);
+                eventRequestBuilder.Append(",");
+
+                //events
+                eventRequestBuilder.Append("\"data\":[");
+
+                eventRequestBuilder.Append(eventBuilder.ToString());
+
+                if (eventRequestBuilder.Length > 0)
+                    eventRequestBuilder.Remove(eventRequestBuilder.Length - 1, 1); //remove the last comma
+                eventRequestBuilder.Append("]");
+
+                eventRequestBuilder.Append("}");
+
+                eventBuilder.Length = 0;
+
+                //send transaction contents to scene explorer
+
+                body = eventRequestBuilder.ToString();
             }
-
-            JsonUtil.SetDouble("timestamp", SessionTimestamp, eventRequestBuilder);
-            eventRequestBuilder.Append(",");
-            JsonUtil.SetString("sessionid", SessionId, eventRequestBuilder);
-            eventRequestBuilder.Append(",");
-            JsonUtil.SetInt("part", EventJsonPart, eventRequestBuilder);
-            EventJsonPart++;
-            eventRequestBuilder.Append(",");
-
-            JsonUtil.SetString("formatversion", "1.0", eventRequestBuilder);
-            eventRequestBuilder.Append(",");
-
-            //events
-            eventRequestBuilder.Append("\"data\":[");
-
-            eventRequestBuilder.Append(eventBuilder.ToString());
-
-            if (eventRequestBuilder.Length > 0)
-                eventRequestBuilder.Remove(eventRequestBuilder.Length - 1, 1); //remove the last comma
-            eventRequestBuilder.Append("]");
-
-            eventRequestBuilder.Append("}");
-
-            eventBuilder.Length = 0;
-
-            //send transaction contents to scene explorer
-
-            string packagedEvents = eventRequestBuilder.ToString();
-            WebPost("event", packagedEvents, writeToCache);
+            WebPost("event", body, writeToCache);
         }
 
         static void ResetCustomEvents()
@@ -1280,382 +1321,370 @@ namespace Cognitive3D.Serialization
 
         internal static void RecordGazeSky(float[] hmdposition, float[] hmdrotation, double timestamp, float[] floorPos, bool includeFloor, float[] geo, bool useGeo)
         {
-            if (!IsInitialized) { return; }
-            gazebuilder.Append("{");
-
-            JsonUtil.SetDouble("time", timestamp, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("p", hmdposition, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
-            if (useGeo)
+            bool thresholdReached;
+            lock (serializeLock)
             {
-                gazebuilder.Append(",");
-                JsonUtil.SetVector("gpsloc", geo, gazebuilder);
-                gazebuilder.Append(",");
-                JsonUtil.SetFloat("compass", geo[3], gazebuilder);
-            }
-            if (includeFloor)
-            {
-                gazebuilder.Append(",");
-                JsonUtil.SetVector("f", floorPos, gazebuilder);
-            }
+                if (!IsInitialized) { return; }
+                gazebuilder.Append("{");
 
-            gazebuilder.Append("}");
-            gazeCount++;
-            if (gazeCount >= GazeThreshold)
+                JsonUtil.SetDouble("time", timestamp, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetVector("p", hmdposition, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
+                if (useGeo)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                    gazebuilder.Append(",");
+                    JsonUtil.SetFloat("compass", geo[3], gazebuilder);
+                }
+                if (includeFloor)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("f", floorPos, gazebuilder);
+                }
+
+                gazebuilder.Append("}");
+                gazebuilder.Append(",");
+                gazeCount++;
+                thresholdReached = gazeCount >= GazeThreshold;
+            }
+            if (thresholdReached && IsMainThread)
             {
                 SerializeGaze(false);
-                //SendGazeData(false);
-            }
-            else
-            {
-                gazebuilder.Append(",");
             }
         }
 
 
         internal static void RecordGazeMedia(float[] hmdpoint, float[] hmdrotation, float[] localgazepoint, string objectid, string mediaId, double timestamp, int mediaTimeMs, float[] uvs, float[] floorPos, bool includeFloor, float[] geo, bool useGeo)
         {
-            if (!IsInitialized) { return; }
-            gazebuilder.Append("{");
-            JsonUtil.SetDouble("time", timestamp, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetString("o", objectid, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("p", hmdpoint, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("g", localgazepoint, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetString("mediaId", mediaId, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetInt("mediatime", mediaTimeMs, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector2("uvs", uvs, gazebuilder);
-            if (useGeo)
+            bool thresholdReached;
+            lock (serializeLock)
             {
+                if (!IsInitialized) { return; }
+                gazebuilder.Append("{");
+                JsonUtil.SetDouble("time", timestamp, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                JsonUtil.SetString("o", objectid, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetFloat("compass", geo[3], gazebuilder);
-            }
-            if (includeFloor)
-            {
+                JsonUtil.SetVector("p", hmdpoint, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("f", floorPos, gazebuilder);
-            }
+                JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetVector("g", localgazepoint, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetString("mediaId", mediaId, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetInt("mediatime", mediaTimeMs, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetVector2("uvs", uvs, gazebuilder);
+                if (useGeo)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                    gazebuilder.Append(",");
+                    JsonUtil.SetFloat("compass", geo[3], gazebuilder);
+                }
+                if (includeFloor)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("f", floorPos, gazebuilder);
+                }
 
-            gazebuilder.Append("}");
-            gazeCount++;
-            if (gazeCount >= GazeThreshold)
+                gazebuilder.Append("}");
+                gazebuilder.Append(",");
+                gazeCount++;
+                thresholdReached = gazeCount >= GazeThreshold;
+            }
+            if (thresholdReached && IsMainThread)
             {
                 SerializeGaze(false);
-                //SendGazeData(false);
-            }
-            else
-            {
-                gazebuilder.Append(",");
             }
         }
 
         internal static void RecordGazeRoomAnchor(float[] hmdpoint, float[] hmdrotation, float[] localgazepoint, string anchorid, double timestamp, float[] floorPos, bool includeFloor, float[] geo, bool useGeo)
         {
-            if (!IsInitialized) { return; }
-            gazebuilder.Append("{");
-            JsonUtil.SetDouble("time", timestamp, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetString("ra", anchorid, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("p", hmdpoint, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("g", localgazepoint, gazebuilder);
-            if (useGeo)
+            bool thresholdReached;
+            lock (serializeLock)
             {
+                if (!IsInitialized) { return; }
+                gazebuilder.Append("{");
+                JsonUtil.SetDouble("time", timestamp, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                JsonUtil.SetString("ra", anchorid, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetFloat("compass", geo[3], gazebuilder);
-            }
-            if (includeFloor)
-            {
+                JsonUtil.SetVector("p", hmdpoint, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("f", floorPos, gazebuilder);
-            }
-            gazebuilder.Append("}");
+                JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetVector("g", localgazepoint, gazebuilder);
+                if (useGeo)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                    gazebuilder.Append(",");
+                    JsonUtil.SetFloat("compass", geo[3], gazebuilder);
+                }
+                if (includeFloor)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("f", floorPos, gazebuilder);
+                }
+                gazebuilder.Append("}");
 
-            gazeCount++;
-            if (gazeCount >= GazeThreshold)
+                gazebuilder.Append(",");
+                gazeCount++;
+                thresholdReached = gazeCount >= GazeThreshold;
+            }
+            if (thresholdReached && IsMainThread)
             {
                 SerializeGaze(false);
-            }
-            else
-            {
-                gazebuilder.Append(",");
             }
         }
 
         internal static void RecordGazeWorld(float[] hmdpoint, float[] hmdrotation, float[] gazepoint, double timestamp, float[] floorPos, bool includeFloor, float[] geo, bool useGeo)
         {
-            if (!IsInitialized) { return; }
-            gazebuilder.Append("{");
-            JsonUtil.SetDouble("time", timestamp, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("p", hmdpoint, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("g", gazepoint, gazebuilder);
-            if (useGeo)
+            bool thresholdReached;
+            lock (serializeLock)
             {
+                if (!IsInitialized) { return; }
+                gazebuilder.Append("{");
+                JsonUtil.SetDouble("time", timestamp, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                JsonUtil.SetVector("p", hmdpoint, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetFloat("compass", geo[3], gazebuilder);
-            }
-            if (includeFloor)
-            {
+                JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("f", floorPos, gazebuilder);
-            }
-            gazebuilder.Append("}");
+                JsonUtil.SetVector("g", gazepoint, gazebuilder);
+                if (useGeo)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                    gazebuilder.Append(",");
+                    JsonUtil.SetFloat("compass", geo[3], gazebuilder);
+                }
+                if (includeFloor)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("f", floorPos, gazebuilder);
+                }
+                gazebuilder.Append("}");
 
-            gazeCount++;
-            if (gazeCount >= GazeThreshold)
+                gazebuilder.Append(",");
+                gazeCount++;
+                thresholdReached = gazeCount >= GazeThreshold;
+            }
+            if (thresholdReached && IsMainThread)
             {
                 SerializeGaze(false);
-            }
-            else
-            {
-                gazebuilder.Append(",");
             }
         }
 
         internal static void RecordGazeDynamic(float[] hmdpoint, float[] hmdrotation, float[] localgazepoint, string objectid, double timestamp, float[] floorPos, bool includeFloor, float[] geo, bool useGeo)
         {
-            if (!IsInitialized) { return; }
-            gazebuilder.Append("{");
-            JsonUtil.SetDouble("time", timestamp, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetString("o", objectid, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("p", hmdpoint, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetVector("g", localgazepoint, gazebuilder);
-            if (useGeo)
+            bool thresholdReached;
+            lock (serializeLock)
             {
+                if (!IsInitialized) { return; }
+                gazebuilder.Append("{");
+                JsonUtil.SetDouble("time", timestamp, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                JsonUtil.SetString("o", objectid, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetFloat("compass", geo[3], gazebuilder);
-            }
-            if (includeFloor)
-            {
+                JsonUtil.SetVector("p", hmdpoint, gazebuilder);
                 gazebuilder.Append(",");
-                JsonUtil.SetVector("f", floorPos, gazebuilder);
-            }
-            gazebuilder.Append("}");
+                JsonUtil.SetQuat("r", hmdrotation, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetVector("g", localgazepoint, gazebuilder);
+                if (useGeo)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("gpsloc", geo, gazebuilder);
+                    gazebuilder.Append(",");
+                    JsonUtil.SetFloat("compass", geo[3], gazebuilder);
+                }
+                if (includeFloor)
+                {
+                    gazebuilder.Append(",");
+                    JsonUtil.SetVector("f", floorPos, gazebuilder);
+                }
+                gazebuilder.Append("}");
 
-            gazeCount++;
-            if (gazeCount >= GazeThreshold)
+                gazebuilder.Append(",");
+                gazeCount++;
+                thresholdReached = gazeCount >= GazeThreshold;
+            }
+            if (thresholdReached && IsMainThread)
             {
                 SerializeGaze(false);
             }
-            else
-            {
-                gazebuilder.Append(",");
-            }
+        }
+
+        static bool HasJsonType(object value)
+        {
+            return value is string || value is char || value is float || value is double || value is int || value is long || value is bool;
         }
 
         static void SerializeGaze(bool writeToCache)
         {
-            if (gazeCount == 0 && newSessionProperties.Count == 0) { return; }
-
-            //TODO allow option to send session properties but not gaze. Look at this for XRPF implementation
-
-            if (gazebuilder[gazebuilder.Length - 1] == ',')
+            List<KeyValuePair<string, object>> pendingProperties;
+            lock (serializeLock)
             {
-                gazebuilder = gazebuilder.Remove(gazebuilder.Length - 1, 1);
+                if (gazeCount == 0 && newSessionProperties.Count == 0) { return; }
+
+                //TODO remove this reference to cognitive manager - this should be true when scene has changed - add a callback
+                bool sendAll = Cognitive3D_Manager.ForceWriteSessionMetadata; //if scene changed and haven't sent metadata recently
+                Cognitive3D_Manager.ForceWriteSessionMetadata = false;
+                pendingProperties = new List<KeyValuePair<string, object>>(sendAll ? GetAllSessionProperties(true) : GetNewSessionProperties(true));
             }
 
-            gazebuilder.Append("],");
-
-            gazeCount = 0;
-
-            //header
-            JsonUtil.SetString("userid", DeviceId, gazebuilder);
-            gazebuilder.Append(",");
-
-            if (!string.IsNullOrEmpty(LobbyId))
+            var properties = new List<KeyValuePair<string, object>>(pendingProperties.Count);
+            foreach (var kvp in pendingProperties)
             {
-                JsonUtil.SetString("lobbyId", LobbyId, gazebuilder);
-                gazebuilder.Append(",");
+                object value = kvp.Value == null || HasJsonType(kvp.Value) ? kvp.Value : kvp.Value.ToString();
+                if (value == null) { Util.logDevelopment("Session Property " + kvp.Key + " is NULL "); continue; }
+                properties.Add(new KeyValuePair<string, object>(kvp.Key, value));
             }
 
-            JsonUtil.SetDouble("timestamp", (int)SessionTimestamp, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetString("sessionid", SessionId, gazebuilder);
-            gazebuilder.Append(",");
-            JsonUtil.SetInt("part", gazeJsonPart, gazebuilder);
-            gazeJsonPart++;
-            gazebuilder.Append(",");
-
-            //TODO check if HMDName is used anywhere
-            JsonUtil.SetString("hmdtype", HMDName, gazebuilder);
-            gazebuilder.Append(",");
-
-            JsonUtil.SetFloat("interval", 0.1f, gazebuilder);
-            gazebuilder.Append(",");
-
-            JsonUtil.SetString("formatversion", "1.0", gazebuilder);
-            if (readyToSerializeSubscriptionDetails)
+            string body;
+            lock (serializeLock)
             {
-                if (metaSubscriptionDetails.Count > 0)
+                if (!IsInitialized) { return; }
+
+                //TODO allow option to send session properties but not gaze. Look at this for XRPF implementation
+
+                if (gazebuilder[gazebuilder.Length - 1] == ',')
                 {
-                    // Write meta subscription details
-                    gazebuilder.Append(",");
-                    gazebuilder.Append("\"subscriptions\":{");
+                    gazebuilder = gazebuilder.Remove(gazebuilder.Length - 1, 1);
+                }
 
-                    for (int i = 0; i < metaSubscriptionDetails.Count; i++)
+                gazebuilder.Append("],");
+
+                gazeCount = 0;
+
+                //header
+                JsonUtil.SetString("userid", DeviceId, gazebuilder);
+                gazebuilder.Append(",");
+
+                if (!string.IsNullOrEmpty(LobbyId))
+                {
+                    JsonUtil.SetString("lobbyId", LobbyId, gazebuilder);
+                    gazebuilder.Append(",");
+                }
+
+                JsonUtil.SetDouble("timestamp", (int)SessionTimestamp, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetString("sessionid", SessionId, gazebuilder);
+                gazebuilder.Append(",");
+                JsonUtil.SetInt("part", gazeJsonPart, gazebuilder);
+                gazeJsonPart++;
+                gazebuilder.Append(",");
+
+                //TODO check if HMDName is used anywhere
+                JsonUtil.SetString("hmdtype", HMDName, gazebuilder);
+                gazebuilder.Append(",");
+
+                JsonUtil.SetFloat("interval", 0.1f, gazebuilder);
+                gazebuilder.Append(",");
+
+                JsonUtil.SetString("formatversion", "1.0", gazebuilder);
+                if (readyToSerializeSubscriptionDetails)
+                {
+                    if (metaSubscriptionDetails.Count > 0)
                     {
-                        gazebuilder.Append("\"" + metaSubscriptionDetails[i][0].Value + "\":{");
-                        List<KeyValuePair<string, object>> thisSubscription = metaSubscriptionDetails[i];
-                        foreach (var kvp in thisSubscription)
+                        // Write meta subscription details
+                        gazebuilder.Append(",");
+                        gazebuilder.Append("\"subscriptions\":{");
+
+                        for (int i = 0; i < metaSubscriptionDetails.Count; i++)
                         {
-                            if (kvp.Value == null) { Util.logDevelopment("Subscription " + kvp.Key + " is NULL "); continue; }
-                            if (kvp.Value.GetType() == typeof(string) || kvp.Value.GetType() == typeof(char))
+                            gazebuilder.Append("\"" + metaSubscriptionDetails[i][0].Value + "\":{");
+                            List<KeyValuePair<string, object>> thisSubscription = metaSubscriptionDetails[i];
+                            foreach (var kvp in thisSubscription)
                             {
-                                JsonUtil.SetString(kvp.Key, kvp.Value.ToString(), gazebuilder);
+                                if (kvp.Value == null) { Util.logDevelopment("Subscription " + kvp.Key + " is NULL "); continue; }
+                                if (kvp.Value.GetType() == typeof(string) || kvp.Value.GetType() == typeof(char))
+                                {
+                                    JsonUtil.SetString(kvp.Key, kvp.Value.ToString(), gazebuilder);
+                                }
+                                else if (kvp.Value.GetType() == typeof(float))
+                                {
+                                    JsonUtil.SetFloat(kvp.Key, (float)kvp.Value, gazebuilder);
+                                }
+                                else if (kvp.Value.GetType() == typeof(int))
+                                {
+                                    JsonUtil.SetInt(kvp.Key, (int)kvp.Value, gazebuilder);
+                                }
+                                else if (kvp.Value.GetType() == typeof(double))
+                                {
+                                    JsonUtil.SetDouble(kvp.Key, (double)kvp.Value, gazebuilder);
+                                }
+                                else if (kvp.Value.GetType() == typeof(long))
+                                {
+                                    JsonUtil.SetLong(kvp.Key, (long)kvp.Value, gazebuilder);
+                                }
+                                else if (kvp.Value.GetType() == typeof(bool))
+                                {
+                                    JsonUtil.SetBool(kvp.Key, (bool)kvp.Value, gazebuilder);
+                                }
+                                else
+                                {
+                                    JsonUtil.SetObject(kvp.Key, kvp.Value, gazebuilder);
+                                }
+                                gazebuilder.Append(",");
                             }
-                            else if (kvp.Value.GetType() == typeof(float))
-                            {
-                                JsonUtil.SetFloat(kvp.Key, (float)kvp.Value, gazebuilder);
-                            }
-                            else if (kvp.Value.GetType() == typeof(int))
-                            {
-                                JsonUtil.SetInt(kvp.Key, (int)kvp.Value, gazebuilder);
-                            }
-                            else if (kvp.Value.GetType() == typeof(double))
-                            {
-                                JsonUtil.SetDouble(kvp.Key, (double)kvp.Value, gazebuilder);
-                            }
-                            else if (kvp.Value.GetType() == typeof(long))
-                            {
-                                JsonUtil.SetLong(kvp.Key, (long)kvp.Value, gazebuilder);
-                            }
-                            else if (kvp.Value.GetType() == typeof(bool))
-                            {
-                                JsonUtil.SetBool(kvp.Key, (bool)kvp.Value, gazebuilder);
-                            }
-                            else
-                            {
-                                JsonUtil.SetObject(kvp.Key, kvp.Value, gazebuilder);
-                            }
+                            gazebuilder.Remove(gazebuilder.Length - 1, 1); //remove comma
+                            gazebuilder.Append("}"); // closing bracket
                             gazebuilder.Append(",");
                         }
                         gazebuilder.Remove(gazebuilder.Length - 1, 1); //remove comma
                         gazebuilder.Append("}"); // closing bracket
+                    }
+                    readyToSerializeSubscriptionDetails = false; // so that subscriptions don't get serialized again
+                }
+
+                if (properties.Count > 0)
+                {
+                    gazebuilder.Append(",");
+                    gazebuilder.Append("\"properties\":{");
+                    foreach (var kvp in properties)
+                    {
+                        if (kvp.Value.GetType() == typeof(string) || kvp.Value.GetType() == typeof(char))
+                        {
+                            JsonUtil.SetString(kvp.Key, kvp.Value.ToString(), gazebuilder);
+                        }
+                        else if (kvp.Value.GetType() == typeof(float))
+                        {
+                            JsonUtil.SetFloat(kvp.Key, (float)kvp.Value, gazebuilder);
+                        }
+                        else if (kvp.Value.GetType() == typeof(double))
+                        {
+                            JsonUtil.SetDouble(kvp.Key, (double)kvp.Value, gazebuilder);
+                        }
+                        else if (kvp.Value.GetType() == typeof(int))
+                        {
+                            JsonUtil.SetInt(kvp.Key, (int)kvp.Value, gazebuilder);
+                        }
+                        else if (kvp.Value.GetType() == typeof(long))
+                        {
+                            JsonUtil.SetLong(kvp.Key, (long)kvp.Value, gazebuilder);
+                        }
+                        else if (kvp.Value.GetType() == typeof(bool))
+                        {
+                            JsonUtil.SetBool(kvp.Key, (bool)kvp.Value, gazebuilder);
+                        }
                         gazebuilder.Append(",");
                     }
                     gazebuilder.Remove(gazebuilder.Length - 1, 1); //remove comma
-                    gazebuilder.Append("}"); // closing bracket
+                    gazebuilder.Append("}");
                 }
-                readyToSerializeSubscriptionDetails = false; // so that subscriptions don't get serialized again
-            }
 
-            //TODO remove this reference to cognitive manager - this should be true when scene has changed - add a callback
-            if (Cognitive3D_Manager.ForceWriteSessionMetadata) //if scene changed and haven't sent metadata recently
-            {
-                Cognitive3D_Manager.ForceWriteSessionMetadata = false;
-                gazebuilder.Append(",");
-                gazebuilder.Append("\"properties\":{");
-                foreach (var kvp in GetAllSessionProperties(true))
-                {
-                    if (kvp.Value == null) { Util.logDevelopment("Session Property " + kvp.Key + " is NULL "); continue; }
-                    if (kvp.Value.GetType() == typeof(string) || kvp.Value.GetType() == typeof(char))
-                    {
-                        JsonUtil.SetString(kvp.Key, kvp.Value.ToString(), gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(float))
-                    {
-                        JsonUtil.SetFloat(kvp.Key, (float)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(double))
-                    {
-                        JsonUtil.SetDouble(kvp.Key, (double)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(int))
-                    {
-                        JsonUtil.SetInt(kvp.Key, (int)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(long))
-                    {
-                        JsonUtil.SetLong(kvp.Key, (long)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(bool))
-                    {
-                        JsonUtil.SetBool(kvp.Key, (bool)kvp.Value, gazebuilder);
-                    }
-                    else
-                    {
-                        JsonUtil.SetObject(kvp.Key, kvp.Value, gazebuilder);
-                    }
-                    gazebuilder.Append(",");
-                }
-                gazebuilder.Remove(gazebuilder.Length - 1, 1); //remove comma
                 gazebuilder.Append("}");
+                body = gazebuilder.ToString();
+                gazebuilder.Length = 9;
             }
-            else if (GetNewSessionProperties(false).Count > 0) //if a session property has changed
-            {
-                gazebuilder.Append(",");
-                gazebuilder.Append("\"properties\":{");
-                foreach (var kvp in GetNewSessionProperties(true))
-                {
-                    if (kvp.Value == null) { Util.logDevelopment("Session Property " + kvp.Key + " is NULL "); continue; }
-                    if (kvp.Value.GetType() == typeof(string) || kvp.Value.GetType() == typeof(char))
-                    {
-                        JsonUtil.SetString(kvp.Key, kvp.Value.ToString(), gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(float))
-                    {
-                        JsonUtil.SetFloat(kvp.Key, (float)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(double))
-                    {
-                        JsonUtil.SetDouble(kvp.Key, (double)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(int))
-                    {
-                        JsonUtil.SetInt(kvp.Key, (int)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(long))
-                    {
-                        JsonUtil.SetLong(kvp.Key, (long)kvp.Value, gazebuilder);
-                    }
-                    else if (kvp.Value.GetType() == typeof(bool))
-                    {
-                        JsonUtil.SetBool(kvp.Key, (bool)kvp.Value, gazebuilder);
-                    }
-                    else
-                    {
-                        JsonUtil.SetObject(kvp.Key, kvp.Value, gazebuilder);
-                    }
-                    gazebuilder.Append(",");
-                }
-                gazebuilder.Remove(gazebuilder.Length - 1, 1); //remove comma
-                gazebuilder.Append("}");
-            }
-
-            gazebuilder.Append("}");
-            string gazeBody = gazebuilder.ToString();
-
-            WebPost("gaze", gazeBody, writeToCache);
-            gazebuilder.Length = 9;
+            WebPost("gaze", body, writeToCache);
         }
 
         #endregion
@@ -1990,26 +2019,34 @@ namespace Cognitive3D.Serialization
 
         internal static void InitializeSensor(string sensorName, float HzRate)
         {
-            if (!IsInitialized) { return; }
-
-             if (sensorData.ContainsKey(sensorName))
+            lock (serializeLock)
             {
-                return;
+                if (!IsInitialized) { return; }
+
+                 if (sensorData.ContainsKey(sensorName))
+                {
+                    return;
+                }
+                sensorData.Add(sensorName, new SensorData(sensorName, HzRate));
             }
-            sensorData.Add(sensorName, new SensorData(sensorName, HzRate));
         }
 
         internal static void RecordSensor(string category, float value, double unixTimestamp)
         {
-            if (!IsInitialized) { return; }
-            InitializeSensor(category, 10);
-            if (!CachedSnapshots.ContainsKey(category))
+            bool thresholdReached;
+            lock (serializeLock)
             {
-                CachedSnapshots.Add(category, new List<string>());
+                if (!IsInitialized) { return; }
+                InitializeSensor(category, 10);
+                if (!CachedSnapshots.ContainsKey(category))
+                {
+                    CachedSnapshots.Add(category, new List<string>());
+                }
+                CachedSnapshots[category].Add(GetSensorDataToString(unixTimestamp, value));
+                currentSensorSnapshots++;
+                thresholdReached = currentSensorSnapshots >= SensorThreshold;
             }
-            CachedSnapshots[category].Add(GetSensorDataToString(unixTimestamp, value));
-            currentSensorSnapshots++;
-            if (currentSensorSnapshots >= SensorThreshold)
+            if (thresholdReached && IsMainThread)
             {
                 SerializeSensors(false);
             }
@@ -2017,85 +2054,90 @@ namespace Cognitive3D.Serialization
 
         private static void SerializeSensors(bool writeToCache)
         {
-            if (currentSensorSnapshots == 0) { return; }
-
-            //write metadata for serialized object
-            StringBuilder sb = new StringBuilder(1024);
-            sb.Append("{");
-            JsonUtil.SetString("name", DeviceId, sb);
-            sb.Append(",");
-            if (!string.IsNullOrEmpty(LobbyId))
+            string body;
+            lock (serializeLock)
             {
-                JsonUtil.SetString("lobbyId", LobbyId, sb);
+                if (currentSensorSnapshots == 0) { return; }
+
+                //write metadata for serialized object
+                StringBuilder sb = new StringBuilder(1024);
+                sb.Append("{");
+                JsonUtil.SetString("name", DeviceId, sb);
                 sb.Append(",");
-            }
-            JsonUtil.SetString("sessionid", SessionId, sb);
-            sb.Append(",");
-            JsonUtil.SetInt("timestamp", (int)SessionTimestamp, sb);
-            sb.Append(",");
-            JsonUtil.SetInt("part", sensorJsonPart, sb);
-            sb.Append(",");
-            sensorJsonPart++;
-            JsonUtil.SetString("formatversion", "2.0", sb);
-            sb.Append(",");
-            sb.Append("\"data\":[");
-
-            //serialize each sensor into separate objects
-            foreach (var k in CachedSnapshots.Keys)
-            {
-                if (CachedSnapshots[k] != null && CachedSnapshots[k].Count !=0)
+                if (!string.IsNullOrEmpty(LobbyId))
                 {
-                    sb.Append("{");
-                    JsonUtil.SetString("name", k, sb);
-                    sb.Append(",");
-                    if (sensorData.ContainsKey(k))
-                    {
-                        JsonUtil.SetString("sensorHzLimitType", sensorData[k].Rate, sb);
-                        sb.Append(",");
-                        if (sensorData[k].UpdateInterval >= 0.1f)
-                        {
-                            JsonUtil.SetString("sensorHzLimited", "true", sb);
-                            sb.Append(",");
-                        }
-                    }
-
-                    //put each data point (already a timestamp/value pair) into an array
-                    sb.Append("\"data\":[");
-                    foreach (var v in CachedSnapshots[k])
-                    {
-                        sb.Append(v);
-                        sb.Append(",");
-                    }
-
-                    //remove last comma from data array
-                    if (CachedSnapshots[k].Count > 0)
-                    {
-                        sb.Remove(sb.Length - 1, 1);
-                    }
-
-                    //end object
-                    sb.Append("]");
-                    sb.Append("}");
+                    JsonUtil.SetString("lobbyId", LobbyId, sb);
                     sb.Append(",");
                 }
-            }
+                JsonUtil.SetString("sessionid", SessionId, sb);
+                sb.Append(",");
+                JsonUtil.SetInt("timestamp", (int)SessionTimestamp, sb);
+                sb.Append(",");
+                JsonUtil.SetInt("part", sensorJsonPart, sb);
+                sb.Append(",");
+                sensorJsonPart++;
+                JsonUtil.SetString("formatversion", "2.0", sb);
+                sb.Append(",");
+                sb.Append("\"data\":[");
 
-            //remove last comma from the array of sensor objects
-            if (CachedSnapshots.Keys.Count > 0)
-            {
-                sb.Remove(sb.Length - 1, 1);
-            }
+                //serialize each sensor into separate objects
+                foreach (var k in CachedSnapshots.Keys)
+                {
+                    if (CachedSnapshots[k] != null && CachedSnapshots[k].Count !=0)
+                    {
+                        sb.Append("{");
+                        JsonUtil.SetString("name", k, sb);
+                        sb.Append(",");
+                        if (sensorData.ContainsKey(k))
+                        {
+                            JsonUtil.SetString("sensorHzLimitType", sensorData[k].Rate, sb);
+                            sb.Append(",");
+                            if (sensorData[k].UpdateInterval >= 0.1f)
+                            {
+                                JsonUtil.SetString("sensorHzLimited", "true", sb);
+                                sb.Append(",");
+                            }
+                        }
 
-            //close serialized object
-            sb.Append("]}");
+                        //put each data point (already a timestamp/value pair) into an array
+                        sb.Append("\"data\":[");
+                        foreach (var v in CachedSnapshots[k])
+                        {
+                            sb.Append(v);
+                            sb.Append(",");
+                        }
 
-            //cleanup and send web request
-            foreach (var k in CachedSnapshots)
-            {
-                k.Value.Clear();
+                        //remove last comma from data array
+                        if (CachedSnapshots[k].Count > 0)
+                        {
+                            sb.Remove(sb.Length - 1, 1);
+                        }
+
+                        //end object
+                        sb.Append("]");
+                        sb.Append("}");
+                        sb.Append(",");
+                    }
+                }
+
+                //remove last comma from the array of sensor objects
+                if (CachedSnapshots.Keys.Count > 0)
+                {
+                    sb.Remove(sb.Length - 1, 1);
+                }
+
+                //close serialized object
+                sb.Append("]}");
+
+                //cleanup and send web request
+                foreach (var k in CachedSnapshots)
+                {
+                    k.Value.Clear();
+                }
+                currentSensorSnapshots = 0;
+                body = sb.ToString();
             }
-            currentSensorSnapshots = 0;
-            WebPost("sensor", sb.ToString(), writeToCache);
+            WebPost("sensor", body, writeToCache);
         }
 
         

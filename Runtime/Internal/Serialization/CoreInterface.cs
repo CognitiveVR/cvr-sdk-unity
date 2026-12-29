@@ -282,6 +282,8 @@ namespace Cognitive3D
         }
         #endregion
 
+        internal static bool IsMainThread { get { return SharedCore.IsMainThread; } }
+
         internal static void FlushSceneChange(bool copyToCache, bool flushDynamics)
         {
             SharedCore.FlushSceneChange(copyToCache, flushDynamics);
