@@ -216,6 +216,52 @@ namespace Cognitive3D.Tests
             Assert.AreEqual(mainPoints + WorkerIterations, Regex.Matches(string.Concat(Bodies("sensor")), SensorPoint).Count);
         }
 
+        //stands in for an app object whose ToString waits for a thread that is calling the SDK
+        class CallsSdkFromAnotherThread
+        {
+            public bool OtherThreadFinished;
+
+            public override string ToString()
+            {
+                var thread = new Thread(() => SharedCore.SetSessionProperty("test.property.0", "clean-value-0"));
+                thread.IsBackground = true;
+                thread.Start();
+                OtherThreadFinished = thread.Join(2000);
+                return "clean-value-1";
+            }
+        }
+
+        [Test]
+        public void PropertyToString_RunsWithoutTheLock()
+        {
+            var sessionValue = new CallsSdkFromAnotherThread();
+            SharedCore.SetSessionProperty("test.property.1", sessionValue);
+            SharedCore.Flush(false);
+            Assert.IsTrue(sessionValue.OtherThreadFinished, "SetSessionProperty blocked while a session property was converted");
+            AssertIntact("gaze", GazeBody);
+
+            var eventValue = new CallsSdkFromAnotherThread();
+            SharedCore.RecordCustomEvent("main", 1, new List<KeyValuePair<string, object>> { new KeyValuePair<string, object>("value", eventValue) }, new float[3]);
+            Assert.IsTrue(eventValue.OtherThreadFinished, "SetSessionProperty blocked while an event property was converted");
+        }
+
+        [UnityTest]
+        public IEnumerator FlushAskedForOnAnotherThread_IsDoneByTheMainThread()
+        {
+            RecordGaze(0);
+            RecordEvent("main", 0);
+            var thread = new Thread(() => SharedCore.Flush(true));
+            thread.Start();
+            Assert.IsTrue(thread.Join(JoinTimeoutMilliseconds));
+            Assert.IsEmpty(posts);
+
+            yield return null;
+            yield return null;
+            Assert.AreEqual(1, Bodies("gaze").Count);
+            Assert.AreEqual(1, Bodies("event").Count);
+            AssertPostedFromMainThread();
+        }
+
         [Test]
         public void PastThresholdOnAnotherThread_WaitsForTheMainThread()
         {
