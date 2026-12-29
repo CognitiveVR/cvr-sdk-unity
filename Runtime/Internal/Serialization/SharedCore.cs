@@ -23,11 +23,9 @@ namespace Cognitive3D.Serialization
         //because app code could be waiting for this lock on another thread
         static readonly object serializeLock = new object();
         static int mainThreadId;
-        //set when another thread asks for a flush. the dynamic writer coroutine does it on the main thread
-        static volatile bool flushRequested;
 
         //web requests can only be created on the main thread. data recorded on other threads waits for the next send from the main thread
-        static bool IsMainThread { get { return Thread.CurrentThread.ManagedThreadId == mainThreadId; } }
+        internal static bool IsMainThread { get { return mainThreadId == 0 || Thread.CurrentThread.ManagedThreadId == mainThreadId; } }
 
         internal static void FlushSceneChange(bool copyToCache, bool flushDynamics)
         {
@@ -43,12 +41,7 @@ namespace Cognitive3D.Serialization
 
         internal static void Flush(bool copyToCache)
         {
-            if (!IsInitialized) { return; }
-            if (!IsMainThread)
-            {
-                flushRequested = true;
-                return;
-            }
+            if (!IsInitialized || !IsMainThread) { return; }
 
             SerializeEvents(copyToCache);
             SerializeGaze(copyToCache);
@@ -1549,13 +1542,16 @@ namespace Cognitive3D.Serialization
             var properties = new List<KeyValuePair<string, object>>(pendingProperties.Count);
             foreach (var kvp in pendingProperties)
             {
-                if (kvp.Value == null) { Util.logDevelopment("Session Property " + kvp.Key + " is NULL "); continue; }
-                properties.Add(HasJsonType(kvp.Value) ? kvp : new KeyValuePair<string, object>(kvp.Key, kvp.Value.ToString()));
+                object value = kvp.Value == null || HasJsonType(kvp.Value) ? kvp.Value : kvp.Value.ToString();
+                if (value == null) { Util.logDevelopment("Session Property " + kvp.Key + " is NULL "); continue; }
+                properties.Add(new KeyValuePair<string, object>(kvp.Key, value));
             }
 
             string body;
             lock (serializeLock)
             {
+                if (!IsInitialized) { return; }
+
                 //TODO allow option to send session properties but not gaze. Look at this for XRPF implementation
 
                 if (gazebuilder[gazebuilder.Length - 1] == ',')
@@ -2211,7 +2207,6 @@ namespace Cognitive3D.Serialization
         static void ResetDynamics()
         {
             StopDynamicWriter();
-            flushRequested = false;
             DynamicJsonPart = 0;
             ReadyToWriteJson = false;
             InterruptThread = false;
@@ -2387,11 +2382,6 @@ namespace Cognitive3D.Serialization
         {
             while (true)
             {
-                if (flushRequested)
-                {
-                    flushRequested = false;
-                    Flush(true);
-                }
                 if (ReadyToWriteJson) //threading and waiting
                 {
                     InterruptThread = false;

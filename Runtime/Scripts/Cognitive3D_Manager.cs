@@ -851,6 +851,12 @@ namespace Cognitive3D
                 return;
             }
 
+            if (flushRequested)
+            {
+                flushRequested = false;
+                FlushData();
+            }
+
             InvokeUpdateEvent(Time.unscaledDeltaTime);
         }
         #endregion
@@ -933,11 +939,18 @@ namespace Cognitive3D
         //data has been sent. this is used to visualize on active session view
         public delegate void onSendData(bool copyDataToCache);
 
+        static volatile bool flushRequested;
+
         /// <summary>
-        /// call this to immediately send all outstanding data to the dashboard
+        /// call this to immediately send all outstanding data to the dashboard. called from another thread, the data is sent on the next frame
         /// </summary>
         public static void FlushData()
         {
+            if (!CoreInterface.IsMainThread)
+            {
+                flushRequested = true;
+                return;
+            }
             if (string.IsNullOrEmpty(TrackingSceneId)) { return; }
             DynamicManager.SendData(true);
             CoreInterface.Flush(true);
@@ -1196,6 +1209,7 @@ namespace Cognitive3D
             FlushData();
             DynamicManager.InputReset();
             CoreInterface.Reset();
+            flushRequested = false;
             if (NetworkManager != null)
                 NetworkManager.EndSession();
             ParticipantId = null;

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using NUnit.Framework;
@@ -70,10 +71,17 @@ namespace Cognitive3D.Tests
         [UnityTearDown]
         public IEnumerator TearDown()
         {
+            SetManagerProperty("TrackingScene", null);
+            SetManagerProperty("IsInitialized", false);
             SharedCore.Reset();
             UnityEngine.Object.Destroy(managerObject);
             yield return null;
             LogAssert.ignoreFailingMessages = false;
+        }
+
+        static void SetManagerProperty(string name, object value)
+        {
+            typeof(Cognitive3D_Manager).GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).SetValue(null, value);
         }
 
         void RecordPost(string type, string body, bool cache)
@@ -245,14 +253,52 @@ namespace Cognitive3D.Tests
             Assert.IsTrue(eventValue.OtherThreadFinished, "SetSessionProperty blocked while an event property was converted");
         }
 
-        [UnityTest]
-        public IEnumerator FlushAskedForOnAnotherThread_IsDoneByTheMainThread()
+        class Converted
         {
+            public Func<string> OnToString;
+
+            public override string ToString()
+            {
+                return OnToString();
+            }
+        }
+
+        [Test]
+        public void PropertyToString_ReturningNull_KeepsGazeIntact()
+        {
+            SharedCore.SetSessionProperty("test.property.1", new Converted { OnToString = () => null });
+            SharedCore.SetSessionProperty("test.property.2", "clean-value-2");
+            SharedCore.Flush(false);
+            RecordGaze(0);
+            SharedCore.Flush(false);
+
+            Assert.AreEqual(2, Bodies("gaze").Count);
+            AssertIntact("gaze", GazeBody);
+        }
+
+        [Test]
+        public void PropertyToString_EndingTheSession_SendsNoGaze()
+        {
+            SharedCore.SetSessionProperty("test.property.1", new Converted { OnToString = () => { SharedCore.Reset(); return "clean-value-1"; } });
+            Assert.DoesNotThrow(() => SharedCore.Flush(false));
+            Assert.IsEmpty(Bodies("gaze"));
+        }
+
+        [UnityTest]
+        public IEnumerator FlushData_FromAnotherThread_IsDoneByTheMainThread()
+        {
+            SetManagerProperty("TrackingScene", new Cognitive3D_Preferences.SceneSettings("scene-1", 1, "Scene", "Assets/Scene.unity"));
+            SetManagerProperty("IsInitialized", true);
             RecordGaze(0);
             RecordEvent("main", 0);
-            var thread = new Thread(() => SharedCore.Flush(true));
+            var thread = new Thread(() =>
+            {
+                try { Cognitive3D_Manager.FlushData(); }
+                catch (Exception e) { workerException = e; }
+            });
             thread.Start();
             Assert.IsTrue(thread.Join(JoinTimeoutMilliseconds));
+            Assert.IsNull(workerException, "The background thread threw " + workerException);
             Assert.IsEmpty(posts);
 
             yield return null;
