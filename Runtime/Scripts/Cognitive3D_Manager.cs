@@ -375,6 +375,24 @@ namespace Cognitive3D
         }
 
         /// <summary>
+        /// the memory properties for a size reported by SystemInfo.systemMemorySize. empty on WebGL, where that
+        /// is the current size of the WebAssembly heap, and when the platform reports no size.
+        /// a value that would be sent as 0 is omitted, because a zero reads as a measurement
+        /// </summary>
+        internal static Dictionary<string, int> GetDeviceMemoryProperties(RuntimePlatform platform, int systemMemorySizeInMegabytes)
+        {
+            var properties = new Dictionary<string, int>();
+            if (platform == RuntimePlatform.WebGLPlayer || systemMemorySizeInMegabytes <= 0) { return properties; }
+
+            //unrounded value exactly as the platform reports it, in megabytes
+            properties["c3d.device.memoryInMegabytes"] = systemMemorySizeInMegabytes;
+            //existing property, kept for compatibility. value is whole gigabytes, rounded
+            int memoryInGigabytes = Mathf.RoundToInt((float)systemMemorySizeInMegabytes / 1024);
+            if (memoryInGigabytes > 0) { properties["c3d.device.memory"] = memoryInGigabytes; }
+            return properties;
+        }
+
+        /// <summary>
         /// reports device properties exactly as the platform returns them.
         /// these are raw signals - device category, family and runtime host are resolved
         /// downstream from these values, never here
@@ -392,10 +410,10 @@ namespace Cognitive3D
             SetSessionProperty("c3d.device.gpu.vendor", SystemInfo.graphicsDeviceVendor);
             SetSessionProperty("c3d.device.gpu.vendor.id", SystemInfo.graphicsDeviceVendorID);
             SetSessionProperty("c3d.device.os", SystemInfo.operatingSystem);
-            //existing property, kept for compatibility. value is whole gigabytes, rounded
-            SetSessionProperty("c3d.device.memory", Mathf.RoundToInt((float)SystemInfo.systemMemorySize / 1024));
-            //unrounded value exactly as the platform reports it, in megabytes
-            SetSessionProperty("c3d.device.memoryInMegabytes", SystemInfo.systemMemorySize);
+            foreach (var property in GetDeviceMemoryProperties(Application.platform, SystemInfo.systemMemorySize))
+            {
+                SetSessionProperty(property.Key, property.Value);
+            }
             //Screen.width/height are the game window - on a tethered headset that is the desktop
             //mirror window, which the player can resize at any time. that is not a device fact,
             //so the device properties report the native resolution of the display instead
