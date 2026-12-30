@@ -5,28 +5,41 @@ namespace Cognitive3D.Tests
 {
     public class DeviceMemoryTests
     {
+        const string MemoryInGigabytesKey = "c3d.device.memory";
+        const string MemoryInMegabytesKey = "c3d.device.memoryInMegabytes";
+
         [TestCase(121)]
         [TestCase(2048)]
-        public void WebGLHeapSizeIsNotDeviceMemory(int heapSizeInMegabytes)
+        public void WebGLHeapSizeIsNotReported(int heapSizeInMegabytes)
         {
-            Assert.IsFalse(Cognitive3D_Manager.IsPhysicalMemorySize(RuntimePlatform.WebGLPlayer, heapSizeInMegabytes));
+            Assert.IsEmpty(Cognitive3D_Manager.GetDeviceMemoryProperties(RuntimePlatform.WebGLPlayer, heapSizeInMegabytes));
         }
 
         [TestCase(-1)]
         [TestCase(0)]
-        [TestCase(512)]
-        public void SizeThatRoundsToZeroGigabytesIsNotDeviceMemory(int sizeInMegabytes)
+        public void MissingSizeIsNotReported(int sizeInMegabytes)
         {
-            Assert.IsFalse(Cognitive3D_Manager.IsPhysicalMemorySize(RuntimePlatform.Android, sizeInMegabytes));
+            Assert.IsEmpty(Cognitive3D_Manager.GetDeviceMemoryProperties(RuntimePlatform.WSAPlayerARM, sizeInMegabytes));
         }
 
-        [TestCase(RuntimePlatform.Android, 513)]
-        [TestCase(RuntimePlatform.Android, 7810)]
-        [TestCase(RuntimePlatform.WindowsPlayer, 32768)]
-        [TestCase(RuntimePlatform.OSXEditor, 65536)]
-        public void PhysicalMemoryIsReported(RuntimePlatform platform, int sizeInMegabytes)
+        [TestCase(1)]
+        [TestCase(512)]
+        public void SizeThatRoundsToZeroGigabytesIsReportedInMegabytesOnly(int sizeInMegabytes)
         {
-            Assert.IsTrue(Cognitive3D_Manager.IsPhysicalMemorySize(platform, sizeInMegabytes));
+            var properties = Cognitive3D_Manager.GetDeviceMemoryProperties(RuntimePlatform.Android, sizeInMegabytes);
+            Assert.AreEqual(sizeInMegabytes, properties[MemoryInMegabytesKey]);
+            Assert.IsFalse(properties.ContainsKey(MemoryInGigabytesKey));
+        }
+
+        [TestCase(RuntimePlatform.Android, 513, 1)]
+        [TestCase(RuntimePlatform.Android, 7810, 8)]
+        [TestCase(RuntimePlatform.WindowsPlayer, 32768, 32)]
+        [TestCase(RuntimePlatform.OSXEditor, 65536, 64)]
+        public void DeviceMemoryIsReportedInBothUnits(RuntimePlatform platform, int sizeInMegabytes, int sizeInGigabytes)
+        {
+            var properties = Cognitive3D_Manager.GetDeviceMemoryProperties(platform, sizeInMegabytes);
+            Assert.AreEqual(sizeInMegabytes, properties[MemoryInMegabytesKey]);
+            Assert.AreEqual(sizeInGigabytes, properties[MemoryInGigabytesKey]);
         }
     }
 }
